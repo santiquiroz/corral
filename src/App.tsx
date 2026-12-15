@@ -45,6 +45,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    engineStatus().then(setEngineView).catch(() => {});
+  }, [snapshot?.state.kind]);
+
+  useEffect(() => {
     let active = true;
     const stop = onNotice((message) => { if (active) addNotice(message); });
     stop.then(() => takeNotices()).then((pending) => {
