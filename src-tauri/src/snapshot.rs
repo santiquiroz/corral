@@ -90,9 +90,38 @@ pub struct LoadedModel {
     pub expires_at: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArbiterPhase {
+    #[default]
+    Idle,
+    Draining,
+    Unloading,
+    Yielded,
+    Holdoff,
+}
+
+/// Lo que el árbitro está haciendo, tal como lo ven la bandeja y el panel.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ArbiterView {
+    pub phase: ArbiterPhase,
+    pub game: Option<String>,
+    pub group: Option<String>,
+    pub reload_at_ms: Option<u64>,
+    pub suppressed: Option<String>,
+}
+
+impl ArbiterView {
+    /// El modelo está fuera (o saliendo) por un juego.
+    pub fn is_yielded(&self) -> bool {
+        matches!(self.phase, ArbiterPhase::Unloading | ArbiterPhase::Yielded | ArbiterPhase::Holdoff)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Snapshot {
     pub activity: Vec<crate::activity::GpuActivity>,
+    pub arbiter: ArbiterView,
     pub taken_at_ms: u64,
     pub state: OllamaState,
     pub status: TrayStatus,
@@ -114,10 +143,14 @@ pub fn ollama_state(version_ok: bool, paused_by: Option<PausedBy>) -> OllamaStat
     }
 }
 
-pub fn tray_status(state: OllamaState, runners: &Field<Vec<Runner>>) -> TrayStatus {
+/// `yielded`: el árbitro sacó el modelo por un juego. Una pausa manual sigue
+/// siendo `Paused`; una pausa del árbitro (`PausedBy::Rule`) se ve como `Yielded`.
+pub fn tray_status(state: OllamaState, runners: &Field<Vec<Runner>>, yielded: bool) -> TrayStatus {
     match state {
         OllamaState::Down => TrayStatus::Down,
+        OllamaState::Paused { by: PausedBy::Rule } if yielded => TrayStatus::Yielded,
         OllamaState::Paused { .. } => TrayStatus::Paused,
+        OllamaState::Running if yielded => TrayStatus::Yielded,
         OllamaState::Running if any_spilling(runners) => TrayStatus::Spilling,
         OllamaState::Running => TrayStatus::Running,
     }
@@ -166,10 +199,29 @@ mod tests {
     #[test]
     fn tray_status_derives_spilling_only_while_running() {
         let spilling = Field::Ok(vec![runner(false), runner(true)]);
-        assert_eq!(tray_status(OllamaState::Running, &spilling), TrayStatus::Spilling);
-        assert_eq!(tray_status(OllamaState::Running, &Field::Ok(vec![runner(false)])), TrayStatus::Running);
-        assert_eq!(tray_status(OllamaState::Running, &Field::Unavailable("x".into())), TrayStatus::Running);
-        assert_eq!(tray_status(OllamaState::Paused { by: PausedBy::User }, &spilling), TrayStatus::Paused);
-        assert_eq!(tray_status(OllamaState::Down, &spilling), TrayStatus::Down);
+        assert_eq!(tray_status(OllamaState::Running, &spilling, false), TrayStatus::Spilling);
+        assert_eq!(tray_status(OllamaState::Running, &Field::Ok(vec![runner(false)]), false), TrayStatus::Running);
+        assert_eq!(tray_status(OllamaState::Running, &Field::Unavailable("x".into()), false), TrayStatus::Running);
+        assert_eq!(tray_status(OllamaState::Paused { by: PausedBy::User }, &spilling, false), TrayStatus::Paused);
+        assert_eq!(tray_status(OllamaState::Down, &spilling, false), TrayStatus::Down);
+    }
+
+    #[test]
+    fn tray_status_yielded_is_distinct_from_a_manual_pause() {
+        let spilling = Field::Ok(vec![runner(true)]);
+        assert_eq!(tray_status(OllamaState::Running, &spilling, true), TrayStatus::Yielded);
+        assert_eq!(tray_status(OllamaState::Paused { by: PausedBy::Rule }, &spilling, true), TrayStatus::Yielded);
+        assert_eq!(tray_status(OllamaState::Paused { by: PausedBy::User }, &spilling, true), TrayStatus::Paused);
+        assert_eq!(tray_status(OllamaState::Down, &spilling, true), TrayStatus::Down);
+        assert_eq!(serde_json::to_value(TrayStatus::Yielded).unwrap(), json!("yielded"));
+    }
+
+    #[test]
+    fn arbiter_view_serializes_snake_case_and_flags_yield() {
+        let view = ArbiterView { phase: ArbiterPhase::Holdoff, game: Some("juego.exe".into()), ..Default::default() };
+        assert!(view.is_yielded());
+        assert_eq!(serde_json::to_value(&view).unwrap()["phase"], json!("holdoff"));
+        assert!(!ArbiterView { phase: ArbiterPhase::Draining, ..Default::default() }.is_yielded());
+        assert!(!ArbiterView::default().is_yielded());
     }
 }

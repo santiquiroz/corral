@@ -15,7 +15,7 @@ pub fn status_color(status: TrayStatus) -> [u8; 3] {
         TrayStatus::Running => [0x2e, 0xcc, 0x71],
         TrayStatus::Spilling => [0xf5, 0xa6, 0x23],
         TrayStatus::Paused => [0x8a, 0x93, 0x9b],
-        TrayStatus::Yielded => [0x8a, 0x93, 0x9b],
+        TrayStatus::Yielded => [0xf0, 0x9c, 0x13],
         TrayStatus::Down => [0xe7, 0x4c, 0x3c],
     }
 }
@@ -45,11 +45,14 @@ pub fn model_lines(snapshot: &Snapshot) -> Vec<String> {
 
 pub fn tooltip(snapshot: &Snapshot) -> String {
     let state = match snapshot.status {
-        TrayStatus::Running => "corriendo",
-        TrayStatus::Spilling => "desbordando VRAM",
-        TrayStatus::Paused => "en pausa",
-        TrayStatus::Yielded => "cedido al juego",
-        TrayStatus::Down => "caído",
+        TrayStatus::Running => "corriendo".to_string(),
+        TrayStatus::Spilling => "desbordando VRAM".to_string(),
+        TrayStatus::Paused => "en pausa".to_string(),
+        TrayStatus::Yielded => match &snapshot.arbiter.game {
+            Some(game) => format!("cedido a {game}"),
+            None => "cedido al juego".to_string(),
+        },
+        TrayStatus::Down => "caído".to_string(),
     };
     let mut text = format!("Corral · {state}");
     for line in model_lines(snapshot) {
@@ -196,7 +199,7 @@ mod tests {
         let loaded = models.into_iter().map(|(name, vram)| LoadedModel {
             name: name.into(), digest: String::new(), size_mb: vram, vram_mb: vram, context_length: 32768, expires_at: String::new(),
         }).collect();
-        Snapshot { activity: vec![], taken_at_ms: 0, state, status, version: Some("0.35.1".into()), adapters: Field::Ok(vec![]), runners: Field::Ok(vec![]), loaded: Field::Ok(loaded) }
+        Snapshot { activity: vec![], arbiter: Default::default(), taken_at_ms: 0, state, status, version: Some("0.35.1".into()), adapters: Field::Ok(vec![]), runners: Field::Ok(vec![]), loaded: Field::Ok(loaded) }
     }
 
     #[test]
@@ -210,7 +213,7 @@ mod tests {
 
     #[test]
     fn statuses_have_distinct_colors() {
-        let colors = [TrayStatus::Running, TrayStatus::Spilling, TrayStatus::Paused, TrayStatus::Down].map(status_color);
+        let colors = [TrayStatus::Running, TrayStatus::Spilling, TrayStatus::Paused, TrayStatus::Down, TrayStatus::Yielded].map(status_color);
         for i in 0..colors.len() {
             for j in i + 1..colors.len() {
                 assert_ne!(colors[i], colors[j]);
@@ -225,6 +228,14 @@ mod tests {
         assert!(tooltip(&s).starts_with("Corral · corriendo"));
         let many = snap(OllamaState::Running, TrayStatus::Running, (0..20).map(|_| ("modelo-con-un-nombre-largo:latest", 1000)).collect());
         assert!(tooltip(&many).chars().count() <= 127);
+    }
+
+    #[test]
+    fn yielded_tooltip_names_the_game() {
+        let mut s = snap(OllamaState::Running, TrayStatus::Yielded, vec![]);
+        assert_eq!(tooltip(&s), "Corral · cedido al juego");
+        s.arbiter.game = Some("juego.exe".into());
+        assert_eq!(tooltip(&s), "Corral · cedido a juego.exe");
     }
 
     #[test]

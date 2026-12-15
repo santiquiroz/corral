@@ -154,10 +154,101 @@ pub async fn load_action(state: &AppState, name: &str) -> Result<(), String> {
 #[tauri::command]
 pub async fn load_model(app: AppHandle, state: State<'_, AppState>, name: String) -> Result<(), String> {
     let result = load_action(&state, &name).await;
-    if let Err(message) = &result {
-        push_notice(&app, &state, message.clone());
+    match &result {
+        Err(message) => push_notice(&app, &state, message.clone()),
+        Ok(()) => suppress_after_manual_load(&state).await,
     }
     result
+}
+
+/// Una carga manual con un juego abierto suprime al árbitro hasta que el juego cambie.
+pub async fn suppress_after_manual_load(state: &AppState) {
+    let games = current_games(state);
+    state.arbiter.lock().await.on_manual_load(&games);
+}
+
+fn current_games(state: &AppState) -> Vec<crate::arbiter::GameOnGpu> {
+    state.latest.lock().unwrap().as_ref().map(crate::arbiter::games_from_snapshot).unwrap_or_default()
+}
+
+/// Efectos de ciclo de vida para el árbitro. Se usa con el candado `lifecycle`
+/// ya tomado (poller o Deshacer), por eso llama a las rutas sin candado.
+pub struct AppArbiterHost<'a> {
+    pub state: &'a AppState,
+}
+
+impl crate::arbiter::ArbiterHost for AppArbiterHost<'_> {
+    fn pause_all(&self) -> futures_util::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            *self.state.paused_by.lock().unwrap() = Some(PausedBy::Rule);
+            let client = self.state.client.read().await.clone();
+            let install_dir = self.state.config.read().await.ollama_install_dir.clone();
+            let result = control::pause(&client, self.state.procs.as_ref(), &install_dir).await.map(|_| ()).map_err(|e| e.to_string());
+            self.state.wake.notify_one();
+            result
+        })
+    }
+
+    fn resume(&self) -> futures_util::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let report = resume_action(None, self.state).await?;
+            let failed: Vec<String> = report.hooks.iter().filter(|h| !h.ok).map(|h| format!("El aviso {} falló: {}", h.name, h.detail)).collect();
+            if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+        })
+    }
+
+    fn run_hooks(&self, event: &'static str) -> futures_util::future::BoxFuture<'_, Vec<String>> {
+        Box::pin(async move {
+            let hooks = self.state.config.read().await.hooks.clone();
+            crate::hooks::run_hooks_for_event(&self.state.http, &hooks, event)
+                .await
+                .into_iter()
+                .filter(|h| !h.ok)
+                .map(|h| format!("El aviso {} falló: {}", h.name, h.detail))
+                .collect()
+        })
+    }
+}
+
+pub async fn undo_journal_group_action(state: &AppState, id: &str) -> Result<Vec<String>, String> {
+    let _lifecycle = state.lifecycle.lock().await;
+    let games = current_games(state);
+    let engine = state.engine.read().await.clone();
+    let guard = crate::claude_mem_guard::SettingsClient::new(state.http.clone(), crate::claude_mem::WORKER_BASE);
+    let host = AppArbiterHost { state };
+    let ctx = crate::arbiter::StepContext::new(engine.as_ref(), &host, &state.journal_path, Some(&guard));
+    let result = state.arbiter.lock().await.undo(id, &games, &ctx).await;
+    state.wake.notify_one();
+    result
+}
+
+#[tauri::command]
+pub async fn undo_journal_group(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    match undo_journal_group_action(&state, &id).await {
+        Ok(notices) => {
+            for notice in notices {
+                push_notice(&app, &state, notice);
+            }
+            Ok(())
+        }
+        Err(message) => {
+            push_notice(&app, &state, message.clone());
+            Err(message)
+        }
+    }
+}
+
+const JOURNAL_LIST_LIMIT: usize = 30;
+
+/// Grupos del journal, el más reciente primero.
+pub fn recent_groups(path: &std::path::Path, limit: usize) -> Vec<crate::journal::JournalGroup> {
+    crate::journal::load_groups(path).into_iter().rev().take(limit).collect()
+}
+
+#[tauri::command]
+pub async fn list_journal_groups(state: State<'_, AppState>) -> Result<Vec<crate::journal::JournalGroup>, String> {
+    let path = state.journal_path.clone();
+    tauri::async_runtime::spawn_blocking(move || recent_groups(&path, JOURNAL_LIST_LIMIT)).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -200,6 +291,7 @@ pub async fn save_config(state: State<'_, AppState>, config: Config) -> Result<(
     config::validate_gpu_config_change(&current, &config)?;
     config::save(&state.config_path, &config)?;
     *state.client.write().await = OllamaClient::new(&config.ollama_url);
+    *state.engine.write().await = std::sync::Arc::new(crate::engines::OllamaEngine::new(OllamaClient::new(&config.ollama_url), config.load_keep_alive.clone()));
     *current = config;
     state.wake.notify_one();
     Ok(())
@@ -446,6 +538,52 @@ mod tests {
             rocm_usable: true,
             real_memory_mb: Some(16368),
         }]
+    }
+
+    fn temp_state(label: &str) -> (PathBuf, AppState) {
+        let dir = std::env::temp_dir().join(format!("corral-cmd-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = AppState::new(dir.join("config.toml"), Config { ollama_url: "http://127.0.0.1:1".into(), ..Config::default() });
+        (dir, state)
+    }
+
+    #[test]
+    fn recent_groups_newest_first_with_limit() {
+        let (dir, state) = temp_state("recent");
+        assert_eq!(state.journal_path, dir.join("journal.jsonl"));
+        let ids: Vec<String> = (0..3).map(|i| crate::journal::open_group(&state.journal_path, "unload", &format!("r{i}"), None, None, vec![]).unwrap().id).collect();
+        let listed = recent_groups(&state.journal_path, 2);
+        assert_eq!(listed.iter().map(|g| g.id.clone()).collect::<Vec<_>>(), vec![ids[2].clone(), ids[1].clone()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn manual_load_with_a_game_open_suppresses_the_arbiter() {
+        use crate::activity::{GameHit, GpuActivity};
+        use crate::snapshot::{Field, OllamaState, TrayStatus};
+        let (dir, state) = temp_state("suppress");
+        suppress_after_manual_load(&state).await;
+        assert!(state.arbiter.lock().await.suppressed.is_none(), "sin juego no hay nada que suprimir");
+        *state.latest.lock().unwrap() = Some(Snapshot {
+            activity: vec![GpuActivity { luid: 1, game: Some(GameHit { pid: 42, exe_name: "juego.exe".into(), signals: vec![] }), pending_pid: None }],
+            arbiter: Default::default(), taken_at_ms: 0, state: OllamaState::Running, status: TrayStatus::Running, version: None,
+            adapters: Field::Ok(vec![]), runners: Field::Ok(vec![]), loaded: Field::Ok(vec![]),
+        });
+        suppress_after_manual_load(&state).await;
+        assert_eq!(state.arbiter.lock().await.suppressed.as_ref().map(|g| g.pid), Some(42));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn undo_of_a_previous_run_group_closes_it_without_reloading() {
+        let (dir, state) = temp_state("undo");
+        let group = crate::journal::open_group(&state.journal_path, "unload", "juego", Some("juego.exe".into()), None, vec!["m".into()]).unwrap();
+        undo_journal_group_action(&state, &group.id).await.unwrap();
+        assert_eq!(crate::journal::load_groups(&state.journal_path)[0].state, crate::journal::GroupState::Undone);
+        assert!(undo_journal_group_action(&state, &group.id).await.is_err());
+        assert!(undo_journal_group_action(&state, "no-existe").await.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -10,6 +10,10 @@ use std::sync::Mutex;
 use std::collections::HashMap;
 use crate::activity::GpuActivity;
 use crate::gpu::GpuReading;
+use crate::arbiter::Arbiter;
+use crate::engines::{EngineAdapter, OllamaEngine};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 pub struct AppState {
     pub config_path: PathBuf,
@@ -30,12 +34,27 @@ pub struct AppState {
     pub blob_cache: tokio::sync::Mutex<BlobCache>,
     pub wake: tokio::sync::Notify,
     pub last_launch_env: Mutex<Vec<(String, Option<String>)>>,
+    pub arbiter: tokio::sync::Mutex<Arbiter>,
+    pub engine: tokio::sync::RwLock<Arc<dyn EngineAdapter>>,
+    /// Cómputo ≥ 5 % en los PIDs del motor en la última lectura de actividad.
+    pub engine_busy: AtomicBool,
+    pub journal_path: PathBuf,
 }
 
 impl AppState {
     pub fn new(config_path: PathBuf, config: Config) -> Self {
+        let journal_path = config_path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(|dir| dir.join("journal.jsonl"))
+            .unwrap_or_else(|| std::env::temp_dir().join("corral-journal.jsonl"));
+        let engine: Arc<dyn EngineAdapter> = Arc::new(OllamaEngine::new(OllamaClient::new(&config.ollama_url), config.load_keep_alive.clone()));
         Self {
             config_path,
+            arbiter: tokio::sync::Mutex::new(Arbiter::default()),
+            engine: tokio::sync::RwLock::new(engine),
+            engine_busy: AtomicBool::new(false),
+            journal_path,
             client: tokio::sync::RwLock::new(OllamaClient::new(&config.ollama_url)),
             config: tokio::sync::RwLock::new(config),
             http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().expect("cliente HTTP de hooks"),

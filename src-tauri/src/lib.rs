@@ -1,10 +1,12 @@
 pub mod activity;
+pub mod arbiter;
 pub mod collector;
 pub mod claude_mem;
 pub mod claude_mem_guard;
 pub mod commands;
 pub mod config;
 pub mod control;
+pub mod engines;
 pub mod gpu;
 pub mod hierarchy_env;
 pub mod hooks;
@@ -69,6 +71,8 @@ pub fn run() {
             commands::preview_gpu_hierarchy,
             commands::apply_gpu_hierarchy,
             commands::claude_mem_status,
+            commands::undo_journal_group,
+            commands::list_journal_groups,
         ])
         .setup(|app| {
             tray::build(app.handle())?;

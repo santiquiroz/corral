@@ -1,6 +1,6 @@
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
-import type { Config, GpuHierarchy, Snapshot } from "./lib/types";
+import type { Config, GpuHierarchy, JournalGroup, Snapshot } from "./lib/types";
 import { pausedSnapshot, spillingSnapshot } from "./test/fixtures";
 
 type Calls = { cmd: string; args: unknown }[];
@@ -37,7 +37,11 @@ export function installE2eMocks() {
     ollama_url: "http://127.0.0.1:11434", ollama_install_dir: "C:\\Ollama", poll_panel_secs: 2, poll_tray_secs: 10,
     spill_floor_mb: 64, resume_timeout_secs: 30, load_keep_alive: "30m", gpu_hierarchy: null, hooks: [],
     yield: { enabled: false, action: "unload", confirm_polls: 2, clear_holdoff_secs: 30, drain_timeout_secs: 10, claude_mem: { guard_fallback: true } },
+    engines: { active_model: "" },
   };
+  let journal: JournalGroup[] = [
+    { id: "g1", state: "pending", action: "unload", reason: "juego.exe usa la GPU del modelo", exe: "juego.exe", gpu: "AMD Radeon RX 7800 XT", prev_fallback: "openrouter", models: ["qwen3.5-mem:latest"], ts_ms: 1765800000000 },
+  ];
 
   async function loadMockModel(name: string) {
     await new Promise((resolve) => setTimeout(resolve, 350));
@@ -81,6 +85,12 @@ export function installE2eMocks() {
           return [];
         }
         case "save_config": config = (args as { config: typeof config }).config; return null;
+        case "list_journal_groups": return journal;
+        case "undo_journal_group": {
+          const { id } = args as { id: string };
+          journal = journal.map((group) => group.id === id ? { ...group, state: "undone" as const } : group);
+          return null;
+        }
         case "plugin:autostart|is_enabled": return false;
         default: return null;
       }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import AutomationTab from "./components/AutomationTab";
 import ModelsTab from "./components/ModelsTab";
 import SettingsTab from "./components/SettingsTab";
 import StatusPill from "./components/StatusPill";
@@ -6,10 +7,11 @@ import StatusTab from "./components/StatusTab";
 import { useSnapshot } from "./hooks/useSnapshot";
 import { onNotice, pauseOllama, resumeOllama, takeNotices, unloadModel } from "./lib/api";
 
-type Tab = "estado" | "modelos" | "ajustes";
+type Tab = "estado" | "modelos" | "automatizacion" | "ajustes";
 const TABS: { id: Tab; label: string }[] = [
   { id: "estado", label: "Estado" },
   { id: "modelos", label: "Modelos" },
+  { id: "automatizacion", label: "Automatización" },
   { id: "ajustes", label: "Ajustes" },
 ];
 
@@ -75,6 +77,7 @@ export default function App() {
       <main>
         {tab === "estado" && (snapshot ? <StatusTab snapshot={snapshot} onPause={() => run(pauseOllama)} onUnload={(model) => run(() => unloadRunnerModels(model))} busy={busy} /> : <p className="muted">Esperando la primera lectura…</p>)}
         {tab === "modelos" && <ModelsTab snapshot={snapshot} />}
+        {tab === "automatizacion" && <AutomationTab snapshot={snapshot} />}
         {tab === "ajustes" && <SettingsTab />}
       </main>
     </div>

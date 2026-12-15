@@ -2,7 +2,10 @@ use crate::collector::{assemble, gather, CollectInputs};
 use crate::snapshot::{PausedBy, Snapshot};
 use crate::state::AppState;
 use crate::tray;
-use crate::activity::{evaluate_activity, foreground_fullscreen_pid, GameCatalog, ProcActivity, SeedGameCatalog};
+use crate::activity::{engine_active, evaluate_activity, foreground_fullscreen_pid, GameCatalog, GpuActivity, ProcActivity, SeedGameCatalog};
+use crate::arbiter::{observe, StepContext};
+use crate::claude_mem_guard::SettingsClient;
+use std::sync::atomic::Ordering;
 use crate::gpu::{GpuProbe, GpuReading};
 use crate::procs::{classify, OllamaRole, ProcInfo};
 use std::collections::{HashMap, HashSet};
@@ -18,7 +21,10 @@ pub fn spawn(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         loop {
             let state = app.state::<AppState>();
-            let snapshot = tick(&state).await;
+            let (snapshot, notices) = tick(&state).await;
+            for notice in notices {
+                crate::commands::push_notice(&app, &state, notice);
+            }
             *state.latest.lock().unwrap() = Some(snapshot.clone());
             let _ = app.emit("snapshot", &snapshot);
             tray::update(&app, &snapshot);
@@ -63,8 +69,21 @@ fn observe_activity(state: &AppState, config: &crate::config::Config, catalog: &
         config.r#yield.confirm_polls, &prev, &streaks,
     );
     *previous = activity.iter().map(|(&luid, value)| (luid, (value.clone(), counts[&luid]))).collect();
-    *state.activity.lock().unwrap() = activity;
+    state.engine_busy.store(engine_active(&rows, &engines), Ordering::Relaxed);
+    let mut current = state.activity.lock().unwrap();
+    // Un juego que aparece o se va despierta al poller: el árbitro no espera al sondeo lento de bandeja.
+    if confirmed_games(&current) != confirmed_games(&activity) {
+        state.wake.notify_one();
+    }
+    *current = activity;
+    drop(current);
     *state.activity_gpu.lock().unwrap() = Some(gpu);
+}
+
+fn confirmed_games(activity: &HashMap<u64, GpuActivity>) -> Vec<(u64, u32)> {
+    let mut games: Vec<(u64, u32)> = activity.values().filter_map(|a| a.game.as_ref().map(|g| (a.luid, g.pid))).collect();
+    games.sort_unstable();
+    games
 }
 
 fn engine_pids(state: &AppState, processes: &[ProcInfo], install_dir: &std::path::Path) -> HashSet<u32> {
@@ -104,7 +123,7 @@ impl GpuProbe for CachedGpu {
     fn read(&self) -> Result<GpuReading, String> { self.0.clone() }
 }
 
-async fn tick(state: &AppState) -> Snapshot {
+async fn tick(state: &AppState) -> (Snapshot, Vec<String>) {
     let _lifecycle = state.lifecycle.lock().await;
     let client = state.client.read().await.clone();
     let config = state.config.read().await.clone();
@@ -117,12 +136,43 @@ async fn tick(state: &AppState) -> Snapshot {
     inputs.activity.sort_by_key(|activity| activity.luid);
     let reconciled = reconcile_paused(paused_by, inputs.version.is_ok());
     *state.paused_by.lock().unwrap() = reconciled;
-    assemble(&CollectInputs { paused_by: reconciled, ..inputs })
+    // Paso del árbitro tras `assemble`, aún bajo el candado `lifecycle`.
+    let mut arbiter = state.arbiter.lock().await;
+    let inputs = CollectInputs { paused_by: reconciled, arbiter: arbiter.view(), ..inputs };
+    let snapshot = assemble(&inputs);
+    let observation = observe(&snapshot, reconciled, state.engine_busy.load(Ordering::Relaxed));
+    let engine = state.engine.read().await.clone();
+    let guard = SettingsClient::new(state.http.clone(), crate::claude_mem::WORKER_BASE);
+    let host = crate::commands::AppArbiterHost { state };
+    let ctx = StepContext::new(engine.as_ref(), &host, &state.journal_path, Some(&guard));
+    // Sin interruptor y sin nada en marcha, el árbitro no despierta trabajo.
+    let notices = if config.r#yield.enabled || !arbiter.is_idle() || arbiter.suppressed.is_some() {
+        arbiter.step(observation, &config.r#yield, &config.engines.active_model, now_ms(), &ctx).await
+    } else {
+        Vec::new()
+    };
+    let view = arbiter.view();
+    if view == inputs.arbiter {
+        return (snapshot, notices);
+    }
+    let paused_by = *state.paused_by.lock().unwrap();
+    (assemble(&CollectInputs { arbiter: view, paused_by, ..inputs }), notices)
+}
+
+/// Con un juego a la vista o el árbitro en marcha, el sondeo baja a 2 s como
+/// mucho para cumplir los plazos de drenaje y espera.
+pub fn effective_cadence(base_secs: u64, arbiter_busy: bool, game_present: bool) -> u64 {
+    if arbiter_busy || game_present { base_secs.min(2) } else { base_secs }
 }
 
 async fn cadence_secs(app: &AppHandle, state: &AppState) -> u64 {
-    let config = state.config.read().await;
-    if panel_visible(app) { config.poll_panel_secs } else { config.poll_tray_secs }
+    let base = {
+        let config = state.config.read().await;
+        if panel_visible(app) { config.poll_panel_secs } else { config.poll_tray_secs }
+    };
+    let arbiter_busy = !state.arbiter.lock().await.is_idle();
+    let game_present = state.activity.lock().unwrap().values().any(|a| a.game.is_some());
+    effective_cadence(base, arbiter_busy, game_present)
 }
 
 fn panel_visible(app: &AppHandle) -> bool {
@@ -152,6 +202,23 @@ mod tests {
         }
         drop(guard);
         assert!(state.lifecycle.try_lock().is_ok());
+    }
+
+    #[test]
+    fn cadence_speeds_up_only_while_a_game_or_the_arbiter_is_active() {
+        assert_eq!(effective_cadence(10, false, false), 10);
+        assert_eq!(effective_cadence(10, true, false), 2);
+        assert_eq!(effective_cadence(10, false, true), 2);
+        assert_eq!(effective_cadence(1, true, true), 1);
+    }
+
+    #[test]
+    fn confirmed_games_ignore_pending_candidates() {
+        use crate::activity::GameHit;
+        let pending = HashMap::from([(1, GpuActivity { luid: 1, game: None, pending_pid: Some(5) })]);
+        let confirmed = HashMap::from([(1, GpuActivity { luid: 1, game: Some(GameHit { pid: 5, exe_name: "j.exe".into(), signals: vec![] }), pending_pid: Some(5) })]);
+        assert!(confirmed_games(&pending).is_empty());
+        assert_eq!(confirmed_games(&confirmed), vec![(1, 5)]);
     }
 
     #[test]

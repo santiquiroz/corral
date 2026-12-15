@@ -14,10 +14,21 @@ export interface Runner {
   shared_mb: number | null; cpu_pct: number; ram_mb: number; spilling: boolean;
 }
 export interface LoadedModel { name: string; digest: string; size_mb: number; vram_mb: number; context_length: number; expires_at: string }
+export type ArbiterPhase = "idle" | "draining" | "unloading" | "yielded" | "holdoff";
+export interface ArbiterView {
+  phase: ArbiterPhase; game: string | null; group: string | null; reload_at_ms: number | null; suppressed: string | null;
+}
 export interface Snapshot {
   taken_at_ms: number; state: OllamaState; status: TrayStatus; version: string | null;
   adapters: Field<Adapter[]>; runners: Field<Runner[]>; loaded: Field<LoadedModel[]>; activity: GpuActivity[];
+  arbiter: ArbiterView;
 }
+export type JournalState = "pending" | "committed" | "undone";
+export interface JournalGroup {
+  id: string; state: JournalState; action: string; reason: string; exe: string | null; gpu: string | null;
+  prev_fallback: string | null; models: string[]; ts_ms: number;
+}
+export interface EnginesConfig { active_model: string }
 export interface InstalledModel {
   name: string; digest: string; size_mb: number; family: string; parameter_size: string;
   quantization: string; context_length: number | null; modified_at: string;
@@ -53,7 +64,7 @@ export interface Config {
   ollama_url: string; ollama_install_dir: string; poll_panel_secs: number; poll_tray_secs: number;
   spill_floor_mb: number; resume_timeout_secs: number; load_keep_alive: string; hooks: Hook[];
   gpu_profile?: GpuProfile; igpu_enabled?: boolean; gpu_hierarchy: GpuHierarchy | null;
-  yield?: YieldConfig;
+  yield?: YieldConfig; engines?: EnginesConfig;
 }
 export interface YieldConfig {
   enabled: boolean; action: "unload" | "pause" | "unload_then_pause"; confirm_polls: number;

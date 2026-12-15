@@ -105,6 +105,14 @@ impl Default for YieldClaudeMemConfig {
     }
 }
 
+/// `[engines]`. `active_model` vacío = sin filtro: la recarga usa la lista
+/// exacta que el motor tenía cargada al ceder (spec §15.1).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EnginesConfig {
+    pub active_model: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -123,6 +131,7 @@ pub struct Config {
     pub gpu_hierarchy: Option<GpuHierarchy>,
     pub hooks: Vec<Hook>,
     pub r#yield: YieldConfig,
+    pub engines: EnginesConfig,
 }
 
 impl Default for Config {
@@ -140,6 +149,7 @@ impl Default for Config {
             gpu_hierarchy: None,
             hooks: vec![claude_mem_hook()],
             r#yield: YieldConfig::default(),
+            engines: EnginesConfig::default(),
         }
     }
 }
@@ -360,6 +370,20 @@ mod tests {
         assert_eq!(partial.r#yield.confirm_polls, 2);
         assert!(!partial.r#yield.claude_mem.guard_fallback);
     }
+    #[test]
+    fn engines_active_model_defaults_empty_and_roundtrips() {
+        let legacy: Config = toml::from_str("spill_floor_mb = 10\n[yield]\nenabled = true").unwrap();
+        assert_eq!(legacy.engines.active_model, "");
+        assert!(legacy.r#yield.enabled);
+        let config = Config { engines: EnginesConfig { active_model: "qwen3.5-mem:latest".into() }, ..Config::default() };
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert!(text.contains("[engines]"));
+        assert_eq!(toml::from_str::<Config>(&text).unwrap(), config);
+        let partial: Config = toml::from_str("[engines]\nactive_model = 'x'").unwrap();
+        assert_eq!(partial.engines.active_model, "x");
+        assert_eq!(partial.r#yield, YieldConfig::default());
+    }
+
     use crate::gpu::inventory::GpuKey;
 
     const RX_HWID: &str = "1002:747e:2427148c";

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { ClaudeMemStatus, Config, GpuHierarchy, InstalledModel, Mismatch, OllamaGpu, PullDone, PullProgress, ResolvedGpu, Snapshot } from "./types";
+import type { ClaudeMemStatus, Config, GpuHierarchy, InstalledModel, JournalGroup, Mismatch, OllamaGpu, PullDone, PullProgress, ResolvedGpu, Snapshot } from "./types";
 
 export const getSnapshot = () => invoke<Snapshot | null>("get_snapshot");
 export const onSnapshot = (cb: (s: Snapshot) => void): Promise<UnlistenFn> => listen<Snapshot>("snapshot", (e) => cb(e.payload));
@@ -24,3 +24,5 @@ export const listGpuLocations = (hwid: string) => invoke<string[]>("list_gpu_loc
 export const previewGpuHierarchy = (hierarchy: GpuHierarchy) => invoke<[string, string | null][]>("preview_gpu_hierarchy", { hierarchy });
 export const applyGpuHierarchy = (hierarchy: GpuHierarchy) => invoke<Mismatch[]>("apply_gpu_hierarchy", { hierarchy });
 export const claudeMemStatus = () => invoke<ClaudeMemStatus | null>("claude_mem_status");
+export const listJournalGroups = () => invoke<JournalGroup[]>("list_journal_groups");
+export const undoJournalGroup = (id: string) => invoke("undo_journal_group", { id });

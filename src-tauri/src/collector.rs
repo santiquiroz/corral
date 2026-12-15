@@ -1,7 +1,7 @@
 use crate::gpu::{pdh_names::sanitize_mb, GpuProbe, GpuReading};
 use crate::ollama::{InstalledModel, OllamaClient};
 use crate::procs::{blob_hash, classify, model_arg, OllamaRole, ProcInfo, ProcessSource};
-use crate::snapshot::{is_spilling, ollama_state, tray_status, Adapter, Field, LoadedModel, PausedBy, Runner, RunnerGpu, Snapshot};
+use crate::snapshot::{is_spilling, ollama_state, tray_status, Adapter, ArbiterView, Field, LoadedModel, PausedBy, Runner, RunnerGpu, Snapshot};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -10,6 +10,7 @@ const INSTALLED_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 pub struct CollectInputs {
     pub activity: Vec<crate::activity::GpuActivity>,
+    pub arbiter: ArbiterView,
     pub now_ms: u64,
     pub version: Result<String, String>,
     pub loaded: Result<Vec<LoadedModel>, String>,
@@ -27,8 +28,9 @@ pub fn assemble(inputs: &CollectInputs) -> Snapshot {
     let adapters = build_adapters(&runners, inputs);
     Snapshot {
         activity: inputs.activity.clone(),
+        arbiter: inputs.arbiter.clone(),
         taken_at_ms: inputs.now_ms,
-        status: tray_status(state, &runners),
+        status: tray_status(state, &runners, inputs.arbiter.is_yielded()),
         state,
         version: inputs.version.clone().ok(),
         adapters,
@@ -230,6 +232,7 @@ pub async fn gather(
     };
     CollectInputs {
         activity: Vec::new(),
+        arbiter: ArbiterView::default(),
         now_ms,
         version,
         loaded,
@@ -276,6 +279,7 @@ mod tests {
     fn inputs() -> CollectInputs {
         CollectInputs {
             activity: Vec::new(),
+            arbiter: ArbiterView::default(),
             now_ms: 1,
             version: Ok("0.35.1".into()),
             loaded: Ok(vec![]),
@@ -402,6 +406,19 @@ mod tests {
         assert_eq!(paused.status, TrayStatus::Paused);
         let down = assemble(&CollectInputs { version: Err("x".into()), ..inputs() });
         assert_eq!((down.status, down.version), (TrayStatus::Down, None));
+    }
+
+    #[test]
+    fn arbiter_yield_marks_the_snapshot_yielded_but_not_a_manual_pause() {
+        use crate::snapshot::ArbiterPhase;
+        let yielded = ArbiterView { phase: ArbiterPhase::Yielded, game: Some("juego.exe".into()), ..Default::default() };
+        let snap = assemble(&CollectInputs { arbiter: yielded.clone(), gpu: Ok(reading(Some(7819), 729)), ..inputs() });
+        assert_eq!(snap.status, TrayStatus::Yielded);
+        assert_eq!(snap.arbiter, yielded);
+        let ruled = assemble(&CollectInputs { arbiter: yielded.clone(), version: Err("x".into()), paused_by: Some(PausedBy::Rule), ..inputs() });
+        assert_eq!(ruled.status, TrayStatus::Yielded);
+        let manual = assemble(&CollectInputs { arbiter: yielded, version: Err("x".into()), paused_by: Some(PausedBy::User), ..inputs() });
+        assert_eq!(manual.status, TrayStatus::Paused);
     }
 
     #[test]
