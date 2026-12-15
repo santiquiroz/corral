@@ -1,4 +1,6 @@
-import type { Snapshot } from "../lib/types";
+import type { EngineStatusView, Snapshot } from "../lib/types";
+
+export const ollamaEngineStatus: EngineStatusView = { kind: "ollama", running: true, models: ["qwen3.5-mem:latest"] };
 
 const RX = 0x1685a;
 

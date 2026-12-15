@@ -1,11 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { ClaudeMemStatus, Config, GpuHierarchy, InstalledModel, JournalGroup, Mismatch, OllamaGpu, PullDone, PullProgress, ResolvedGpu, Snapshot } from "./types";
+import type { ClaudeMemStatus, Config, EngineKind, EngineStatusView, GpuHierarchy, InstalledModel, JournalGroup, Mismatch, OllamaGpu, PullDone, PullProgress, ResolvedGpu, Snapshot } from "./types";
 
 export const getSnapshot = () => invoke<Snapshot | null>("get_snapshot");
 export const onSnapshot = (cb: (s: Snapshot) => void): Promise<UnlistenFn> => listen<Snapshot>("snapshot", (e) => cb(e.payload));
 export const pauseOllama = () => invoke("pause_ollama");
 export const resumeOllama = () => invoke("resume_ollama");
+export const pauseEngine = () => invoke("pause_engine");
+export const resumeEngine = () => invoke("resume_engine");
+export const engineStatus = () => invoke<EngineStatusView>("engine_status");
+export const switchEngine = (kind: EngineKind) => invoke("switch_engine", { kind });
 export const takeNotices = () => invoke<string[]>("take_notices");
 export const onNotice = (cb: (message: string) => void): Promise<UnlistenFn> => listen<string>("notice", (e) => cb(e.payload));
 export const listModels = () => invoke<InstalledModel[]>("list_models");

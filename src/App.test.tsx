@@ -11,6 +11,9 @@ const api = vi.hoisted(() => ({
   claudeMemStatus: vi.fn(() => Promise.resolve(null)),
   pauseOllama: vi.fn(() => Promise.resolve()),
   resumeOllama: vi.fn(() => Promise.resolve()),
+  pauseEngine: vi.fn(() => Promise.resolve()),
+  resumeEngine: vi.fn(() => Promise.resolve()),
+  engineStatus: vi.fn(() => Promise.resolve({ kind: "ollama", running: true, models: [] })),
   unloadModel: vi.fn((_name: string) => Promise.resolve()),
   takeNotices: vi.fn(() => Promise.resolve([] as string[])),
   onNotice: vi.fn((_cb: (message: string) => void) => Promise.resolve(() => {})),
@@ -25,6 +28,10 @@ vi.mock("./components/SettingsTab", () => ({ default: () => <p>ajustes</p> }));
 beforeEach(() => {
   vi.clearAllMocks();
   api.takeNotices.mockResolvedValue([]);
+  api.engineStatus.mockImplementation(() => {
+    const snap = current.snapshot as { state?: { kind?: string } } | null;
+    return Promise.resolve({ kind: "ollama", running: snap?.state?.kind === "running", models: [] });
+  });
 });
 
 test("muestra los avisos pendientes al abrir el panel y permite cerrarlos", async () => {
@@ -51,14 +58,14 @@ test("con Ollama corriendo el botón pausa", async () => {
   current.snapshot = runningSnapshot;
   render(<App />);
   await userEvent.click(screen.getByRole("button", { name: "Pausar Ollama" }));
-  expect(api.pauseOllama).toHaveBeenCalled();
+  expect(api.pauseEngine).toHaveBeenCalled();
 });
 
 test("en pausa el botón reanuda", async () => {
   current.snapshot = pausedSnapshot;
   render(<App />);
   await userEvent.click(screen.getByRole("button", { name: "Reanudar Ollama" }));
-  expect(api.resumeOllama).toHaveBeenCalled();
+  expect(api.resumeEngine).toHaveBeenCalled();
 });
 
 test("muestra el juego detectado sin pausar ni cambiar la acción primaria", () => {
@@ -66,12 +73,12 @@ test("muestra el juego detectado sin pausar ni cambiar la acción primaria", () 
   render(<App />);
   expect(screen.getByText("Juego detectado: juego.exe")).toHaveClass("muted");
   expect(screen.getByRole("button", { name: "Pausar Ollama" })).toBeEnabled();
-  expect(api.pauseOllama).not.toHaveBeenCalled();
+  expect(api.pauseEngine).not.toHaveBeenCalled();
 });
 
 test("un error de la acción se muestra", async () => {
   current.snapshot = runningSnapshot;
-  api.pauseOllama.mockRejectedValueOnce("quedaron procesos de Ollama vivos: [3]");
+  api.pauseEngine.mockRejectedValueOnce("quedaron procesos de Ollama vivos: [3]");
   render(<App />);
   await userEvent.click(screen.getByRole("button", { name: "Pausar Ollama" }));
   expect(await screen.findByText("quedaron procesos de Ollama vivos: [3]")).toBeInTheDocument();

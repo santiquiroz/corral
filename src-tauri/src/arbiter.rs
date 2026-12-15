@@ -497,7 +497,7 @@ impl Arbiter {
 async fn reload(models: &[String], resume: bool, ctx: &StepContext<'_>, notices: &mut Vec<String>) {
     if resume {
         if let Err(error) = ctx.host.resume().await {
-            notices.push(format!("No se pudo reanudar Ollama tras el juego: {error}"));
+            notices.push(format!("No se pudo reanudar el motor tras el juego: {error}"));
         }
     }
     if !models.is_empty() {

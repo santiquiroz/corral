@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { getConfig, listJournalGroups, saveConfig, undoJournalGroup } from "../lib/api";
-import type { Config, JournalGroup, Snapshot, YieldConfig } from "../lib/types";
+import type { Config, EnginesConfig, JournalGroup, Snapshot, YieldConfig } from "../lib/types";
+import { withEngineDefaults } from "./MotoresTab";
 
 export const DEFAULT_YIELD: YieldConfig = {
   enabled: false, action: "unload", confirm_polls: 2, clear_holdoff_secs: 30, drain_timeout_secs: 10,
@@ -53,7 +54,8 @@ export default function AutomationTab({ snapshot }: { snapshot: Snapshot | null 
   if (!config) return <p className="muted">{message ?? "Cargando automatización…"}</p>;
 
   const yieldCfg: YieldConfig = { ...DEFAULT_YIELD, ...config.yield, claude_mem: { ...DEFAULT_YIELD.claude_mem, ...config.yield?.claude_mem } };
-  const activeModel = config.engines?.active_model ?? "";
+  const engines: EnginesConfig = withEngineDefaults(config.engines);
+  const activeModel = engines.active_model;
   const setYield = (patch: Partial<YieldConfig>) => setConfig({ ...config, yield: { ...yieldCfg, ...patch } });
 
   async function save() {
@@ -110,7 +112,7 @@ export default function AutomationTab({ snapshot }: { snapshot: Snapshot | null 
       </label>
       <label className="row">Modelo a recargar (vacío = los que estaban cargados)
         <input type="text" aria-label="Modelo a recargar" value={activeModel} placeholder="qwen3.5-mem:latest"
-          onChange={(e) => setConfig({ ...config, engines: { active_model: e.target.value } })} />
+          onChange={(e) => setConfig({ ...config, engines: { ...engines, active_model: e.target.value } })} />
       </label>
       <div className="row">
         <button className="primary" disabled={busy} onClick={save}>{busy ? "Guardando…" : "Guardar"}</button>

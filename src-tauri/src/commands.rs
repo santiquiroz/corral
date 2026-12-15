@@ -1,4 +1,4 @@
-use crate::config::{self, Config, GpuHierarchy, HierarchyMode};
+use crate::config::{self, Config, EngineKind, GpuHierarchy, HierarchyMode};
 use crate::control::{self, PauseReport, ResumeReport};
 use crate::gpu::inventory::{match_hierarchy, reconcile_hierarchy, ResolvedGpu};
 use crate::hierarchy_env::{fallback_env, hierarchy_env, persisted_vars};
@@ -137,6 +137,151 @@ pub async fn resume_ollama(app: AppHandle, state: State<'_, AppState>) -> Result
     do_resume(&app, &state).await
 }
 
+#[derive(Clone, Serialize)]
+pub struct EngineStatusView {
+    pub kind: String,
+    pub running: bool,
+    pub models: Vec<String>,
+}
+
+pub async fn engine_status_action(state: &AppState) -> EngineStatusView {
+    let config = state.config.read().await.clone();
+    let engine = state.engine.read().await.clone();
+    let running = engine.health_ok().await;
+    let models = engine.loaded_models().await.unwrap_or_default();
+    EngineStatusView { kind: config.engines.kind.as_str().to_string(), running, models }
+}
+
+#[tauri::command]
+pub async fn engine_status(state: State<'_, AppState>) -> Result<EngineStatusView, String> {
+    Ok(engine_status_action(&state).await)
+}
+
+/// Pausa/reanudación de Ollama con el candado `lifecycle` ya tomado (cambio de motor).
+struct OllamaLifecycle<'a> {
+    app: &'a AppHandle,
+    state: &'a AppState,
+}
+
+impl crate::engines::EngineLifecycle for OllamaLifecycle<'_> {
+    fn pause_ollama(&self) -> futures_util::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move { pause_locked(self.app, self.state).await.map(|_| ()) })
+    }
+
+    fn resume_ollama(&self) -> futures_util::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move { resume_locked(self.app, self.state).await.map(|_| ()) })
+    }
+}
+
+pub async fn switch_engine_action(app: &AppHandle, state: &AppState, kind: EngineKind) -> Result<(), String> {
+    let _lifecycle = state.lifecycle.lock().await;
+    let config = state.config.read().await.clone();
+    let old_kind = config.engines.kind;
+    if kind == old_kind {
+        return Ok(());
+    }
+    let old_engine = state.engine.read().await.clone();
+    let ollama_client = OllamaClient::new(&config.ollama_url);
+    // Strata: el perfil debe declarar el puerto de ollama_url antes de tocar nada.
+    let target: std::sync::Arc<dyn crate::engines::EngineAdapter> = match kind {
+        EngineKind::Strata => {
+            let strata = crate::engines::build_strata_engine(&config, state.http.clone());
+            crate::engines::strata::validate_profile_port(&strata, crate::engines::port_from_url(&config.ollama_url)).await?;
+            std::sync::Arc::new(strata)
+        }
+        _ => crate::engines::build_engine(kind, &config, ollama_client.clone(), state.http.clone())?,
+    };
+    let rebuilt_old = crate::engines::build_engine(old_kind, &config, ollama_client, state.http.clone())?;
+    let lifecycle = OllamaLifecycle { app, state };
+    let timeout = Duration::from_secs(config.resume_timeout_secs.max(1));
+    let outcome = crate::engines::switch_core(
+        old_kind,
+        old_engine,
+        kind,
+        target,
+        rebuilt_old,
+        &lifecycle,
+        &config.engines.active_model,
+        timeout,
+    )
+    .await;
+    match outcome {
+        Ok(engine) => {
+            *state.engine.write().await = engine;
+            let mut next = state.config.write().await;
+            next.engines.kind = kind;
+            config::save(&state.config_path, &next)?;
+            state.wake.notify_one();
+            Ok(())
+        }
+        Err((message, engine)) => {
+            *state.engine.write().await = engine;
+            state.wake.notify_one();
+            push_notice(app, state, message.clone());
+            Err(message)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn switch_engine(app: AppHandle, state: State<'_, AppState>, kind: EngineKind) -> Result<(), String> {
+    switch_engine_action(&app, &state, kind).await
+}
+
+async fn pause_engine_locked(app: &AppHandle, state: &AppState) -> Result<(), String> {
+    let config = state.config.read().await.clone();
+    if config.engines.kind == EngineKind::Ollama {
+        return pause_locked(app, state).await.map(|_| ());
+    }
+    *state.paused_by.lock().unwrap() = Some(PausedBy::User);
+    let engine = state.engine.read().await.clone();
+    let result = engine.stop_engine().await;
+    if let Err(message) = &result {
+        push_notice(app, state, message.clone());
+    }
+    state.wake.notify_one();
+    result
+}
+
+async fn resume_engine_locked(app: &AppHandle, state: &AppState) -> Result<(), String> {
+    let config = state.config.read().await.clone();
+    if config.engines.kind == EngineKind::Ollama {
+        return resume_locked(app, state).await.map(|_| ());
+    }
+    let engine = state.engine.read().await.clone();
+    let names = if config.engines.active_model.is_empty() {
+        Vec::new()
+    } else {
+        vec![config.engines.active_model.clone()]
+    };
+    match engine.load_models(&names).await {
+        Ok(_) => {
+            *state.paused_by.lock().unwrap() = None;
+            for hook in crate::hooks::run_hooks_for_event(&state.http, &config.hooks, "recover").await.iter().filter(|h| !h.ok) {
+                push_notice(app, state, format!("El aviso {} falló: {}", hook.name, hook.detail));
+            }
+            state.wake.notify_one();
+            Ok(())
+        }
+        Err(message) => {
+            push_notice(app, state, message.clone());
+            Err(message)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn pause_engine(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let _lifecycle = state.lifecycle.lock().await;
+    pause_engine_locked(&app, &state).await
+}
+
+#[tauri::command]
+pub async fn resume_engine(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let _lifecycle = state.lifecycle.lock().await;
+    resume_engine_locked(&app, &state).await
+}
+
 #[tauri::command]
 pub async fn unload_model(state: State<'_, AppState>, name: String) -> Result<(), String> {
     let result = client(&state).await.unload(&name).await.map_err(|e| e.to_string());
@@ -181,6 +326,13 @@ impl crate::arbiter::ArbiterHost for AppArbiterHost<'_> {
     fn pause_all(&self) -> futures_util::future::BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
             *self.state.paused_by.lock().unwrap() = Some(PausedBy::Rule);
+            if self.state.config.read().await.engines.kind != EngineKind::Ollama {
+                // llama/Strata: pausar es detener el motor, sin matar procesos de Ollama.
+                let engine = self.state.engine.read().await.clone();
+                let result = engine.stop_engine().await;
+                self.state.wake.notify_one();
+                return result;
+            }
             let client = self.state.client.read().await.clone();
             let install_dir = self.state.config.read().await.ollama_install_dir.clone();
             let result = control::pause(&client, self.state.procs.as_ref(), &install_dir).await.map(|_| ()).map_err(|e| e.to_string());
@@ -191,6 +343,24 @@ impl crate::arbiter::ArbiterHost for AppArbiterHost<'_> {
 
     fn resume(&self) -> futures_util::future::BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
+            if self.state.config.read().await.engines.kind != EngineKind::Ollama {
+                let config = self.state.config.read().await.clone();
+                let engine = self.state.engine.read().await.clone();
+                let names = if config.engines.active_model.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![config.engines.active_model.clone()]
+                };
+                engine.load_models(&names).await.map(|_| ())?;
+                // Sin hooks de resume de Ollama: solo los de recuperación.
+                let failed: Vec<String> = crate::hooks::run_hooks_for_event(&self.state.http, &config.hooks, "recover")
+                    .await
+                    .iter()
+                    .filter(|h| !h.ok)
+                    .map(|h| format!("El aviso {} falló: {}", h.name, h.detail))
+                    .collect();
+                return if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) };
+            }
             let report = resume_action(None, self.state).await?;
             let failed: Vec<String> = report.hooks.iter().filter(|h| !h.ok).map(|h| format!("El aviso {} falló: {}", h.name, h.detail)).collect();
             if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
@@ -284,14 +454,29 @@ pub async fn get_config(state: State<'_, AppState>) -> Result<Config, String> {
 }
 
 #[tauri::command]
-pub async fn save_config(state: State<'_, AppState>, config: Config) -> Result<(), String> {
+pub async fn save_config(app: AppHandle, state: State<'_, AppState>, config: Config) -> Result<(), String> {
     let _profile_action = state.gpu_profile_apply.lock().await;
     let config = config::validate(config)?;
     let mut current = state.config.write().await;
     config::validate_gpu_config_change(&current, &config)?;
+    let previous_kind = current.engines.kind;
     config::save(&state.config_path, &config)?;
     *state.client.write().await = OllamaClient::new(&config.ollama_url);
-    *state.engine.write().await = std::sync::Arc::new(crate::engines::OllamaEngine::new(OllamaClient::new(&config.ollama_url), config.load_keep_alive.clone()));
+    // Reconstruir el adaptador desde la config nueva. Con el mismo motor
+    // llama/Strata se conserva la instancia viva (tiene el proceso hijo); el
+    // cambio de motor real pasa por `switch_engine`.
+    match crate::engines::build_engine(config.engines.kind, &config, OllamaClient::new(&config.ollama_url), state.http.clone()) {
+        Ok(engine) => {
+            if config.engines.kind != previous_kind || config.engines.kind == EngineKind::Ollama {
+                *state.engine.write().await = engine;
+            }
+        }
+        Err(error) => push_notice(
+            &app,
+            &state,
+            format!("La configuración se guardó, pero el motor {} no se pudo construir: {error}. Se conserva el anterior.", config.engines.kind.as_str()),
+        ),
+    }
     *current = config;
     state.wake.notify_one();
     Ok(())
@@ -722,5 +907,57 @@ mod tests {
         ];
         let (env, _) = launch_env_for_hierarchy(&hierarchy, Ok(inventory));
         assert_eq!(env.iter().find(|(k, _)| k == "HIP_VISIBLE_DEVICES").unwrap().1.as_deref(), Some("3"));
+    }
+
+    struct RecordingEngine {
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl crate::engines::EngineAdapter for RecordingEngine {
+        fn kind(&self) -> &'static str {
+            "llama"
+        }
+        fn loaded_models(&self) -> futures_util::future::BoxFuture<'_, Result<Vec<String>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn unload_models<'a>(&'a self, _names: &'a [String]) -> futures_util::future::BoxFuture<'a, Result<Vec<String>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn load_models<'a>(&'a self, names: &'a [String]) -> futures_util::future::BoxFuture<'a, Result<Vec<String>, String>> {
+            Box::pin(async move {
+                self.calls.lock().unwrap().push(format!("load:{names:?}"));
+                Ok(names.to_vec())
+            })
+        }
+        fn health_ok(&self) -> futures_util::future::BoxFuture<'_, bool> {
+            Box::pin(async { true })
+        }
+        fn stop_engine(&self) -> futures_util::future::BoxFuture<'_, Result<(), String>> {
+            Box::pin(async move {
+                self.calls.lock().unwrap().push("stop".into());
+                Ok(())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn arbiter_host_con_llama_para_y_reanuda_el_adaptador_sin_tocar_ollama() {
+        use crate::arbiter::ArbiterHost;
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let config = Config {
+            engines: crate::config::EnginesConfig {
+                kind: EngineKind::Llama,
+                active_model: "m:latest".into(),
+                ..crate::config::EnginesConfig::default()
+            },
+            ..Config::default()
+        };
+        let state = AppState::new(PathBuf::new(), config);
+        *state.engine.write().await = Arc::new(RecordingEngine { calls: calls.clone() });
+        let host = AppArbiterHost { state: &state };
+        host.pause_all().await.unwrap();
+        assert_eq!(*state.paused_by.lock().unwrap(), Some(PausedBy::Rule));
+        host.resume().await.unwrap();
+        assert_eq!(*calls.lock().unwrap(), vec!["stop".to_string(), "load:[\"m:latest\"]".to_string()]);
     }
 }

@@ -54,7 +54,11 @@ test("encender el interruptor y cambiar la acción se guarda en [yield] y [engin
   expect(api.saveConfig).toHaveBeenCalledWith({
     ...config,
     yield: { enabled: true, action: "unload_then_pause", confirm_polls: 2, clear_holdoff_secs: 45, drain_timeout_secs: 10, claude_mem: { guard_fallback: true } },
-    engines: { active_model: "qwen3.5-mem:latest" },
+    engines: {
+      active: "ollama", active_model: "qwen3.5-mem:latest",
+      llama: { binary_path: "", model_path: "", split_mode: "layer", tensor_split: "" },
+      strata: { bridge: "", profile: "" },
+    },
   });
   expect(await screen.findByText("Guardado.")).toBeInTheDocument();
 });

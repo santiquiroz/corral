@@ -1,19 +1,24 @@
 import { useCallback, useEffect, useState } from "react";
 import AutomationTab from "./components/AutomationTab";
 import ModelsTab from "./components/ModelsTab";
+import MotoresTab from "./components/MotoresTab";
 import SettingsTab from "./components/SettingsTab";
 import StatusPill from "./components/StatusPill";
 import StatusTab from "./components/StatusTab";
 import { useSnapshot } from "./hooks/useSnapshot";
-import { onNotice, pauseOllama, resumeOllama, takeNotices, unloadModel } from "./lib/api";
+import { engineStatus, onNotice, pauseEngine, resumeEngine, takeNotices, unloadModel } from "./lib/api";
+import type { EngineKind, EngineStatusView } from "./lib/types";
 
-type Tab = "estado" | "modelos" | "automatizacion" | "ajustes";
+type Tab = "estado" | "modelos" | "motores" | "automatizacion" | "ajustes";
 const TABS: { id: Tab; label: string }[] = [
   { id: "estado", label: "Estado" },
   { id: "modelos", label: "Modelos" },
+  { id: "motores", label: "Motores" },
   { id: "automatizacion", label: "Automatización" },
   { id: "ajustes", label: "Ajustes" },
 ];
+
+const ENGINE_LABELS: Record<EngineKind, string> = { ollama: "Ollama", llama: "llama-server", strata: "Strata" };
 
 async function unloadRunnerModels(model: string) {
   const results = await Promise.allSettled(model.split(" / ").map((name) => unloadModel(name)));
@@ -30,7 +35,14 @@ export default function App() {
     setNotices((current) => current.includes(message) ? current : [...current, message]);
   }, []);
   const running = snapshot?.state.kind === "running";
+  const [engineView, setEngineView] = useState<EngineStatusView | null>(null);
+  const engineRunning = engineView ? engineView.running : running;
+  const engineLabel = ENGINE_LABELS[engineView?.kind ?? "ollama"];
   const game = snapshot?.activity.find((activity) => activity.game)?.game;
+
+  useEffect(() => {
+    engineStatus().then(setEngineView).catch(() => {});
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -61,8 +73,11 @@ export default function App() {
         <h1>Corral</h1>
         <StatusPill snapshot={snapshot} />
         {game && <span className="muted">Juego detectado: {game.exe_name}</span>}
-        <button className="primary" disabled={busy || !snapshot} onClick={() => run(running ? pauseOllama : resumeOllama)}>
-          {running ? "Pausar Ollama" : "Reanudar Ollama"}
+        <button className="primary" disabled={busy || !snapshot} onClick={() => run(async () => {
+          if (engineRunning) await pauseEngine(); else await resumeEngine();
+          setEngineView(await engineStatus().catch(() => engineView));
+        })}>
+          {engineRunning ? `Pausar ${engineLabel}` : `Reanudar ${engineLabel}`}
         </button>
       </header>
       {notices.length > 0 && <div className="notice" role="status">
@@ -75,8 +90,9 @@ export default function App() {
         ))}
       </nav>
       <main>
-        {tab === "estado" && (snapshot ? <StatusTab snapshot={snapshot} onPause={() => run(pauseOllama)} onUnload={(model) => run(() => unloadRunnerModels(model))} busy={busy} /> : <p className="muted">Esperando la primera lectura…</p>)}
+        {tab === "estado" && (snapshot ? <StatusTab snapshot={snapshot} onPause={() => run(pauseEngine)} onUnload={(model) => run(() => unloadRunnerModels(model))} busy={busy} /> : <p className="muted">Esperando la primera lectura…</p>)}
         {tab === "modelos" && <ModelsTab snapshot={snapshot} />}
+        {tab === "motores" && <MotoresTab />}
         {tab === "automatizacion" && <AutomationTab snapshot={snapshot} />}
         {tab === "ajustes" && <SettingsTab />}
       </main>

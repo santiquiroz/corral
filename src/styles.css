@@ -65,6 +65,8 @@ button.primary { background: var(--ink); color: var(--bg); border-color: var(--i
 .spill p { margin: 0 0 8px; }
 h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 18px 0 8px; }
 .badge { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; }
+.engine-card h3 { margin: 0; font-size: 15px; }
+.engine-card p { margin: 6px 0 10px; }
 .gpu-hierarchy { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 8px; }
 .gpu-hierarchy-row { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
 .gpu-hierarchy-row > .row { flex-wrap: wrap; }

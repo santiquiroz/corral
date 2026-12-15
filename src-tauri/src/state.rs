@@ -48,7 +48,14 @@ impl AppState {
             .filter(|dir| !dir.as_os_str().is_empty())
             .map(|dir| dir.join("journal.jsonl"))
             .unwrap_or_else(|| std::env::temp_dir().join("corral-journal.jsonl"));
-        let engine: Arc<dyn EngineAdapter> = Arc::new(OllamaEngine::new(OllamaClient::new(&config.ollama_url), config.load_keep_alive.clone()));
+        let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().expect("cliente HTTP de hooks");
+        let engine: Arc<dyn EngineAdapter> = crate::engines::build_engine(
+            config.engines.kind,
+            &config,
+            OllamaClient::new(&config.ollama_url),
+            http.clone(),
+        )
+        .unwrap_or_else(|_| Arc::new(OllamaEngine::new(OllamaClient::new(&config.ollama_url), config.load_keep_alive.clone())));
         Self {
             config_path,
             arbiter: tokio::sync::Mutex::new(Arbiter::default()),
@@ -57,7 +64,7 @@ impl AppState {
             journal_path,
             client: tokio::sync::RwLock::new(OllamaClient::new(&config.ollama_url)),
             config: tokio::sync::RwLock::new(config),
-            http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().expect("cliente HTTP de hooks"),
+            http,
             gpu: default_probe(),
             procs: Box::new(SysinfoSource::new()),
             launcher: Box::new(OllamaLauncher),

@@ -105,12 +105,68 @@ impl Default for YieldClaudeMemConfig {
     }
 }
 
-/// `[engines]`. `active_model` vacío = sin filtro: la recarga usa la lista
-/// exacta que el motor tenía cargada al ceder (spec §15.1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EngineKind {
+    #[default]
+    Ollama,
+    Llama,
+    Strata,
+}
+
+impl EngineKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Ollama => "ollama",
+            Self::Llama => "llama",
+            Self::Strata => "strata",
+        }
+    }
+}
+
+fn default_split_mode() -> String {
+    "layer".into()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LlamaConfig {
+    pub binary_path: String,
+    pub model_path: String,
+    #[serde(default = "default_split_mode")]
+    pub split_mode: String,
+    pub tensor_split: String,
+}
+
+impl Default for LlamaConfig {
+    fn default() -> Self {
+        Self { binary_path: String::new(), model_path: String::new(), split_mode: default_split_mode(), tensor_split: String::new() }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct StrataConfig {
+    pub bridge: String,
+    pub profile: String,
+}
+
+/// `[engines]`. `active_model` vacío = sin filtro: la recarga usa la lista
+/// exacta que el motor tenía cargada al ceder (spec §15.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct EnginesConfig {
+    #[serde(default, rename = "active", alias = "kind")]
+    pub kind: EngineKind,
     pub active_model: String,
+    pub llama: LlamaConfig,
+    pub strata: StrataConfig,
+}
+
+impl Default for EnginesConfig {
+    fn default() -> Self {
+        Self { kind: EngineKind::Ollama, active_model: String::new(), llama: LlamaConfig::default(), strata: StrataConfig::default() }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -374,14 +430,35 @@ mod tests {
     fn engines_active_model_defaults_empty_and_roundtrips() {
         let legacy: Config = toml::from_str("spill_floor_mb = 10\n[yield]\nenabled = true").unwrap();
         assert_eq!(legacy.engines.active_model, "");
+        assert_eq!(legacy.engines.kind, EngineKind::Ollama);
+        assert_eq!(legacy.engines.llama.split_mode, "layer");
         assert!(legacy.r#yield.enabled);
-        let config = Config { engines: EnginesConfig { active_model: "qwen3.5-mem:latest".into() }, ..Config::default() };
+        let config = Config { engines: EnginesConfig { active_model: "qwen3.5-mem:latest".into(), ..EnginesConfig::default() }, ..Config::default() };
         let text = toml::to_string_pretty(&config).unwrap();
         assert!(text.contains("[engines]"));
         assert_eq!(toml::from_str::<Config>(&text).unwrap(), config);
         let partial: Config = toml::from_str("[engines]\nactive_model = 'x'").unwrap();
         assert_eq!(partial.engines.active_model, "x");
         assert_eq!(partial.r#yield, YieldConfig::default());
+    }
+
+    #[test]
+    fn engines_full_roundtrip_and_legacy_without_section() {
+        let legacy: Config = toml::from_str("spill_floor_mb = 10").unwrap();
+        assert_eq!(legacy.engines, EnginesConfig::default());
+        let text = "[engines]\nactive = 'strata'\nactive_model = 'qwen3.5-mem:latest'\n[engines.llama]\nbinary_path = 'C:\\\\llama-server.exe'\nmodel_path = 'C:\\\\modelo.gguf'\nsplit_mode = 'tensor'\ntensor_split = '3,1'\n[engines.strata]\nbridge = 'C:\\\\strata.cmd'\nprofile = 'four-gpu'\n";
+        let config: Config = toml::from_str(text).unwrap();
+        assert_eq!(config.engines.kind, EngineKind::Strata);
+        assert_eq!(config.engines.kind.as_str(), "strata");
+        assert_eq!(config.engines.llama.tensor_split, "3,1");
+        assert_eq!(config.engines.strata.profile, "four-gpu");
+        let encoded = toml::to_string_pretty(&config).unwrap();
+        assert!(encoded.contains("active = \"strata\""), "{encoded}");
+        assert!(encoded.contains("[engines.llama]") && encoded.contains("[engines.strata]"));
+        assert_eq!(toml::from_str::<Config>(&encoded).unwrap().engines, config.engines);
+        let aliased: Config = toml::from_str("[engines]\nkind = 'llama'").unwrap();
+        assert_eq!(aliased.engines.kind, EngineKind::Llama);
+        assert_eq!(aliased.engines.llama.split_mode, "layer");
     }
 
     use crate::gpu::inventory::GpuKey;

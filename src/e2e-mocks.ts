@@ -37,7 +37,11 @@ export function installE2eMocks() {
     ollama_url: "http://127.0.0.1:11434", ollama_install_dir: "C:\\Ollama", poll_panel_secs: 2, poll_tray_secs: 10,
     spill_floor_mb: 64, resume_timeout_secs: 30, load_keep_alive: "30m", gpu_hierarchy: null, hooks: [],
     yield: { enabled: false, action: "unload", confirm_polls: 2, clear_holdoff_secs: 30, drain_timeout_secs: 10, claude_mem: { guard_fallback: true } },
-    engines: { active_model: "" },
+    engines: {
+      active: "ollama", active_model: "",
+      llama: { binary_path: "", model_path: "", split_mode: "layer", tensor_split: "" },
+      strata: { bridge: "", profile: "" },
+    },
   };
   let journal: JournalGroup[] = [
     { id: "g1", state: "pending", action: "unload", reason: "juego.exe usa la GPU del modelo", exe: "juego.exe", gpu: "AMD Radeon RX 7800 XT", prev_fallback: "openrouter", models: ["qwen3.5-mem:latest"], ts_ms: 1765800000000 },
@@ -67,6 +71,25 @@ export function installE2eMocks() {
         } : null;
         case "list_models": return installedModels;
         case "load_model": return loadMockModel((args as { name: string }).name);
+        case "engine_status":
+          return {
+            kind: config.engines?.active ?? "ollama",
+            running: current.state.kind === "running",
+            models: current.loaded.kind === "ok" ? current.loaded.value.map((m) => m.name) : [],
+          };
+        case "pause_engine":
+          current = pausedSnapshot;
+          void emit("snapshot", current);
+          return null;
+        case "resume_engine":
+          current = { ...current, state: { kind: "running" as const }, status: "running" as const };
+          void emit("snapshot", current);
+          return null;
+        case "switch_engine": {
+          const { kind } = args as { kind: string };
+          config = { ...config, engines: { ...(config.engines ?? { active: "ollama" as const, active_model: "", llama: { binary_path: "", model_path: "", split_mode: "layer", tensor_split: "" }, strata: { bridge: "", profile: "" } }), active: kind as never } };
+          return null;
+        }
         case "pause_ollama":
           current = pausedSnapshot;
           void emit("snapshot", current);

@@ -28,7 +28,11 @@ export interface JournalGroup {
   id: string; state: JournalState; action: string; reason: string; exe: string | null; gpu: string | null;
   prev_fallback: string | null; models: string[]; ts_ms: number;
 }
-export interface EnginesConfig { active_model: string }
+export type EngineKind = "ollama" | "llama" | "strata";
+export interface LlamaConfig { binary_path: string; model_path: string; split_mode: string; tensor_split: string }
+export interface StrataConfig { bridge: string; profile: string }
+export interface EnginesConfig { active: EngineKind; active_model: string; llama: LlamaConfig; strata: StrataConfig }
+export interface EngineStatusView { kind: EngineKind; running: boolean; models: string[] }
 export interface InstalledModel {
   name: string; digest: string; size_mb: number; family: string; parameter_size: string;
   quantization: string; context_length: number | null; modified_at: string;
