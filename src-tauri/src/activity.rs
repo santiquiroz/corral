@@ -74,9 +74,9 @@ pub fn evaluate_activity(
     self_pid: u32,
     catalog: &dyn GameCatalog,
     confirm_polls: u32,
-    prev: &HashMap<u64, GpuActivity>,
-    streaks: &HashMap<u64, u32>,
+    previous: (&HashMap<u64, GpuActivity>, &HashMap<u64, u32>),
 ) -> (HashMap<u64, GpuActivity>, HashMap<u64, u32>) {
+    let (prev, streaks) = previous;
     let dirs = catalog.game_dirs();
     let mut luids: Vec<u64> = rows.iter().map(|r| r.luid).collect();
     luids.sort_unstable();
@@ -465,7 +465,7 @@ mod tests {
         ProcActivity { pid, luid, exe_path: path.into(), exe_name: path.rsplit(['\\', '/']).next().unwrap().into(), dedicated_mb: Some(256), engine3d_pct: usage, engine_compute_pct: 0.0 }
     }
     fn evaluate(rows: &[ProcActivity], foreground: Option<u32>, engines: &HashSet<u32>, prev: &HashMap<u64, GpuActivity>, streaks: &HashMap<u64,u32>) -> (HashMap<u64,GpuActivity>,HashMap<u64,u32>) {
-        evaluate_activity(rows, foreground, engines, 999, &catalog(), 2, prev, streaks)
+        evaluate_activity(rows, foreground, engines, 999, &catalog(), 2, (prev, streaks))
     }
     fn confirmed(rows: &[ProcActivity], foreground: Option<u32>, engines: &HashSet<u32>) -> HashMap<u64,GpuActivity> {
         let (prev, streaks) = evaluate(rows, foreground, engines, &HashMap::new(), &HashMap::new());

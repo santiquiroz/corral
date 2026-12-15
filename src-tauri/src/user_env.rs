@@ -80,7 +80,7 @@ fn read_user_variable(name: &str) -> Result<Option<String>, String> {
     let status = unsafe { read(key, path.as_ptr(), name_wide.as_ptr(), flags, std::ptr::null_mut(), std::ptr::null_mut(), &mut bytes) };
     if status == 2 { return Ok(None); }
     if status != 0 { return Err(format!("No se pudo leer {name}: error {status}")); }
-    let mut value = vec![0u16; (bytes as usize + 1) / 2];
+    let mut value = vec![0u16; (bytes as usize).div_ceil(2)];
     let status = unsafe { read(key, path.as_ptr(), name_wide.as_ptr(), flags, std::ptr::null_mut(), value.as_mut_ptr().cast(), &mut bytes) };
     if status != 0 { return Err(format!("No se pudo leer {name}: error {status}")); }
     value.truncate(bytes as usize / 2);
@@ -121,22 +121,6 @@ pub fn cleanup_legacy_gpu_vars(profile: &crate::config::GpuProfile, igpu_enabled
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn legacy_cleanup_notices_preserve_foreign_values() {
-        let values = std::collections::HashMap::from([
-            ("HIP_VISIBLE_DEVICES".into(), "0".into()),
-            ("GGML_VK_VISIBLE_DEVICES".into(), "9".into()),
-        ]);
-        let notices = foreign_variable_notices(&values, &[("HIP_VISIBLE_DEVICES".into(), None)]);
-        assert_eq!(notices, ["GGML_VK_VISIBLE_DEVICES=9 en tu entorno no lo escribió Corral; afecta a Ollama si arranca fuera de Corral"]);
-        assert!(foreign_variable_notices(&std::collections::HashMap::new(), &[]).is_empty());
-    }
-}
-
 #[cfg(not(windows))]
 pub fn broadcast_setting_change() {}
 
@@ -153,5 +137,21 @@ pub fn persist(vars: &[(String, Option<String>)]) -> Result<(), String> {
     {
         let _ = vars;
         Err("La persistencia del perfil GPU solo está disponible en Windows".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_cleanup_notices_preserve_foreign_values() {
+        let values = std::collections::HashMap::from([
+            ("HIP_VISIBLE_DEVICES".into(), "0".into()),
+            ("GGML_VK_VISIBLE_DEVICES".into(), "9".into()),
+        ]);
+        let notices = foreign_variable_notices(&values, &[("HIP_VISIBLE_DEVICES".into(), None)]);
+        assert_eq!(notices, ["GGML_VK_VISIBLE_DEVICES=9 en tu entorno no lo escribió Corral; afecta a Ollama si arranca fuera de Corral"]);
+        assert!(foreign_variable_notices(&std::collections::HashMap::new(), &[]).is_empty());
     }
 }

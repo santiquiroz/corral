@@ -66,7 +66,7 @@ fn observe_activity(state: &AppState, config: &crate::config::Config, catalog: &
     let streaks = previous.iter().map(|(&luid, (_, count))| (luid, *count)).collect();
     let (activity, counts) = evaluate_activity(
         &rows, foreground_fullscreen_pid(), &engines, std::process::id(), catalog,
-        config.r#yield.confirm_polls, &prev, &streaks,
+        config.r#yield.confirm_polls, (&prev, &streaks),
     );
     *previous = activity.iter().map(|(&luid, value)| (luid, (value.clone(), counts[&luid]))).collect();
     state.engine_busy.store(engine_active(&rows, &engines), Ordering::Relaxed);

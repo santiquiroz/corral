@@ -103,7 +103,7 @@ mod tests {
     }
 
     async fn post_settings(State(fake): State<Arc<Fake>>, Json(body): Json<Value>) -> StatusCode {
-        let status = fake.post_status.lock().unwrap().clone();
+        let status = *fake.post_status.lock().unwrap();
         if status != 200 {
             return StatusCode::from_u16(status).unwrap();
         }

@@ -173,7 +173,7 @@ fn restore_guard_on_quit(app: &AppHandle) {
     let state = app.state::<AppState>();
     let client = crate::claude_mem_guard::SettingsClient::new(state.http.clone(), crate::claude_mem::WORKER_BASE);
     let path = crate::journal::default_path();
-    let _ = tauri::async_runtime::block_on(async {
+    tauri::async_runtime::block_on(async {
         let _ = tokio::time::timeout(Duration::from_secs(3), crate::claude_mem_guard::reconcile_open_groups(&client, &path)).await;
     });
 }

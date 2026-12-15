@@ -309,7 +309,7 @@ else:
         path
     }
 
-    fn bridge_command(py_script: &PathBuf) -> PathBuf {
+    fn bridge_command(py_script: &std::path::Path) -> PathBuf {
         // El puente de los tests es `py -3 <script>` imposible con un solo ejecutable:
         // se envuelve en un .cmd temporal que lo invoca sin argumentos extra.
         let cmd = py_script.with_extension("cmd");

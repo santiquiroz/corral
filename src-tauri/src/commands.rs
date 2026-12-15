@@ -544,8 +544,7 @@ async fn wait_discovery_after(launch_ms: i64, timeout: Duration) -> Vec<crate::o
 async fn apply_gpu_hierarchy_action(app: &AppHandle, state: &AppState, hierarchy: GpuHierarchy) -> Result<Vec<Mismatch>, String> {
     let inventory = tauri::async_runtime::spawn_blocking(crate::gpu::inventory::probe::probe_inventory)
         .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e)?;
+        .map_err(|e| e.to_string())??;
     let resolved = match_hierarchy(&hierarchy.devices, &inventory);
     let launch_ms = std::sync::Mutex::new(0);
     apply_gpu_hierarchy_with(state, hierarchy.clone(), &resolved, |env| persist_gpu_env(env.to_vec()), || async {
@@ -698,8 +697,10 @@ mod tests {
         fn launch(&self, _: &Path, _: &[(String, Option<String>)]) -> Result<(), String> { Err("falló el lanzamiento".into()) }
     }
 
+    type CapturedEnv = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
     struct CaptureLauncher {
-        env: Arc<Mutex<Vec<(String, Option<String>)>>>,
+        env: CapturedEnv,
     }
     impl Launcher for CaptureLauncher {
         fn launch(&self, _: &Path, env: &[(String, Option<String>)]) -> Result<(), String> {

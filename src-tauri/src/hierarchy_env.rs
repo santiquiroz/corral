@@ -159,18 +159,9 @@ mod tests {
         GpuEntry { hwid: hwid.into(), pci: Some(pci.into()), name: name.into(), kind, enabled }
     }
 
-    fn resolved(
-        hwid: &str,
-        pci: &str,
-        name: &str,
-        kind: GpuKind,
-        enabled: bool,
-        hip: Option<u32>,
-        vulkan: Option<u32>,
-        rocm: bool,
-    ) -> ResolvedGpu {
+    fn resolved(entry: GpuEntry, hip: Option<u32>, vulkan: Option<u32>, rocm: bool) -> ResolvedGpu {
         ResolvedGpu {
-            entry: entry(hwid, pci, name, kind, enabled),
+            entry,
             status: MatchStatus::Matched,
             hip_index: hip,
             vulkan_index: vulkan,
@@ -181,17 +172,17 @@ mod tests {
 
     fn today(rx_on: bool, igpu_on: bool) -> Vec<ResolvedGpu> {
         vec![
-            resolved(RX_HWID, "0000:03:00.0", "AMD Radeon RX 7800 XT", GpuKind::Discrete, rx_on, Some(0), Some(1), true),
-            resolved(IGPU_HWID, "0000:0f:00.0", "AMD Radeon(TM) Graphics", GpuKind::Integrated, igpu_on, Some(1), Some(0), false),
+            resolved(entry(RX_HWID, "0000:03:00.0", "AMD Radeon RX 7800 XT", GpuKind::Discrete, rx_on), Some(0), Some(1), true),
+            resolved(entry(IGPU_HWID, "0000:0f:00.0", "AMD Radeon(TM) Graphics", GpuKind::Integrated, igpu_on), Some(1), Some(0), false),
         ]
     }
 
     fn with_r9700(enabled: &[&str]) -> Vec<ResolvedGpu> {
         let on = |hwid: &str| enabled.contains(&hwid);
         vec![
-            resolved(R9700_HWID, "0000:03:00.0", "AMD Radeon AI PRO R9700", GpuKind::Discrete, on(R9700_HWID), Some(0), Some(1), true),
-            resolved(RX_HWID, "0000:04:00.0", "AMD Radeon RX 7800 XT", GpuKind::Discrete, on(RX_HWID), Some(1), Some(2), true),
-            resolved(IGPU_HWID, "0000:0f:00.0", "AMD Radeon(TM) Graphics", GpuKind::Integrated, on(IGPU_HWID), Some(2), Some(0), false),
+            resolved(entry(R9700_HWID, "0000:03:00.0", "AMD Radeon AI PRO R9700", GpuKind::Discrete, on(R9700_HWID)), Some(0), Some(1), true),
+            resolved(entry(RX_HWID, "0000:04:00.0", "AMD Radeon RX 7800 XT", GpuKind::Discrete, on(RX_HWID)), Some(1), Some(2), true),
+            resolved(entry(IGPU_HWID, "0000:0f:00.0", "AMD Radeon(TM) Graphics", GpuKind::Integrated, on(IGPU_HWID)), Some(2), Some(0), false),
         ]
     }
 

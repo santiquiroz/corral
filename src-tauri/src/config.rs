@@ -12,18 +12,13 @@ pub enum GpuProfile {
     Single { library: String, filter_id: String },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HierarchyMode {
+    #[default]
     Allowed,
     FirstOnly,
     Spread,
-}
-
-impl Default for HierarchyMode {
-    fn default() -> Self {
-        Self::Allowed
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -295,7 +290,7 @@ pub fn save(path: &Path, config: &Config) -> Result<(), String> {
 
 fn devices_from_inventory(inventory: &[GpuIdentity], igpu_enabled: bool) -> Vec<GpuEntry> {
     let mut discrete: Vec<&GpuIdentity> = inventory.iter().filter(|gpu| gpu.kind == GpuKind::Discrete).collect();
-    discrete.sort_by(|a, b| b.real_memory_mb.cmp(&a.real_memory_mb));
+    discrete.sort_by_key(|b| std::cmp::Reverse(b.real_memory_mb));
     let integrated = inventory.iter().filter(|gpu| gpu.kind == GpuKind::Integrated);
     discrete
         .into_iter()
