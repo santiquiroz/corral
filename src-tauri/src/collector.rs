@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 const INSTALLED_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 pub struct CollectInputs {
+    pub activity: Vec<crate::activity::GpuActivity>,
     pub now_ms: u64,
     pub version: Result<String, String>,
     pub loaded: Result<Vec<LoadedModel>, String>,
@@ -23,8 +24,9 @@ pub struct CollectInputs {
 pub fn assemble(inputs: &CollectInputs) -> Snapshot {
     let state = ollama_state(inputs.version.is_ok(), inputs.paused_by);
     let runners = Field::Ok(build_runners(inputs));
-    let adapters = build_adapters(&runners, &inputs.gpu);
+    let adapters = build_adapters(&runners, inputs);
     Snapshot {
+        activity: inputs.activity.clone(),
         taken_at_ms: inputs.now_ms,
         status: tray_status(state, &runners),
         state,
@@ -78,8 +80,8 @@ fn models_for_hash(hash: &str, model_hashes: &HashMap<String, String>) -> Option
     (!names.is_empty()).then(|| names.join(" / "))
 }
 
-fn build_adapters(runners: &Field<Vec<Runner>>, gpu: &Result<GpuReading, String>) -> Field<Vec<Adapter>> {
-    let reading = match gpu {
+fn build_adapters(runners: &Field<Vec<Runner>>, inputs: &CollectInputs) -> Field<Vec<Adapter>> {
+    let reading = match &inputs.gpu {
         Ok(reading) => reading,
         Err(reason) => return Field::Unavailable(reason.clone()),
     };
@@ -96,9 +98,18 @@ fn build_adapters(runners: &Field<Vec<Runner>>, gpu: &Result<GpuReading, String>
                 used_mb: reading.adapter_used_mb.get(&a.luid).and_then(|used| sanitize_mb(*used, a.total_mb)),
                 ollama_mb: runners.iter().flat_map(|r| &r.gpus).filter(|g| g.luid == a.luid).filter_map(|g| g.dedicated_mb).sum(),
                 uma: a.uma,
+                game_exe: game_for_luid(inputs, a.luid).map(|game| game.exe_name.clone()),
+                game_mb: game_for_luid(inputs, a.luid).and_then(|game| {
+                    reading.processes.iter().find(|p| p.pid == game.pid && p.luid == a.luid)
+                        .and_then(|p| p.dedicated_mb)
+                }),
             })
             .collect(),
     )
+}
+
+fn game_for_luid(inputs: &CollectInputs, luid: u64) -> Option<&crate::activity::GameHit> {
+    inputs.activity.iter().find(|activity| activity.luid == luid)?.game.as_ref()
 }
 
 fn is_visible_adapter(reading: &GpuReading, luid: u64) -> bool {
@@ -218,6 +229,7 @@ pub async fn gather(
         Err(_) => HashMap::new(),
     };
     CollectInputs {
+        activity: Vec::new(),
         now_ms,
         version,
         loaded,
@@ -244,6 +256,7 @@ mod tests {
             pid,
             start_time: 100,
             name: "llama-server.exe".into(),
+            exe_path: format!(r"{DIR}\lib\llama-server.exe"),
             exe: Some(PathBuf::from(format!(r"{DIR}\lib\llama-server.exe"))),
             cmd: vec!["llama-server.exe".into(), "--model".into(), format!(r"C:\m\blobs\sha256-{hash}")],
             cpu_pct: 3.0,
@@ -253,6 +266,7 @@ mod tests {
 
     fn reading(dedicated: Option<u64>, shared: u64) -> GpuReading {
         GpuReading {
+            engines: Vec::new(),
             adapters: vec![AdapterInfo { luid: RX, name: "AMD Radeon RX 7800 XT".into(), total_mb: 16368, uma: false }],
             adapter_used_mb: HashMap::from([(RX, 14691)]),
             processes: vec![ProcessGpuMem { pid: 7, luid: RX, dedicated_mb: dedicated, shared_mb: Some(shared) }],
@@ -261,6 +275,7 @@ mod tests {
 
     fn inputs() -> CollectInputs {
         CollectInputs {
+            activity: Vec::new(),
             now_ms: 1,
             version: Ok("0.35.1".into()),
             loaded: Ok(vec![]),
@@ -284,6 +299,26 @@ mod tests {
         assert_eq!((runner.dedicated_mb, runner.spilling), (Some(7819), false));
         let adapter = &snap.adapters.as_ok().unwrap()[0];
         assert_eq!((adapter.used_mb, adapter.ollama_mb), (Some(14691), 7819));
+    }
+
+    #[test]
+    fn game_memory_uses_the_detected_pid_and_luid() {
+        use crate::activity::{GameHit, GpuActivity};
+        let mut data = two_gpu_inputs(0);
+        data.activity = vec![GpuActivity {
+            luid: 2,
+            game: Some(GameHit { pid: 42, exe_name: "juego.exe".into(), signals: vec![] }),
+            ..Default::default()
+        }];
+        let gpu = data.gpu.as_mut().unwrap();
+        gpu.processes.push(ProcessGpuMem { pid: 42, luid: RX, dedicated_mb: Some(999), shared_mb: None });
+        gpu.processes.push(ProcessGpuMem { pid: 42, luid: 2, dedicated_mb: Some(350), shared_mb: None });
+        let snapshot = assemble(&data);
+        let adapters = snapshot.adapters.as_ok().unwrap();
+        assert_eq!(adapters[0].game_mb, None);
+        assert_eq!(adapters[1].game_mb, Some(350));
+        assert_eq!(adapters[1].game_exe.as_deref(), Some("juego.exe"));
+        assert_eq!(snapshot.activity, data.activity);
     }
 
     fn two_gpu_inputs(secondary_shared: u64) -> CollectInputs {

@@ -36,6 +36,7 @@ export function installE2eMocks() {
   let config: Config = {
     ollama_url: "http://127.0.0.1:11434", ollama_install_dir: "C:\\Ollama", poll_panel_secs: 2, poll_tray_secs: 10,
     spill_floor_mb: 64, resume_timeout_secs: 30, load_keep_alive: "30m", gpu_hierarchy: null, hooks: [],
+    yield: { enabled: false, action: "unload", confirm_polls: 2, clear_holdoff_secs: 30, drain_timeout_secs: 10, claude_mem: { guard_fallback: true } },
   };
 
   async function loadMockModel(name: string) {

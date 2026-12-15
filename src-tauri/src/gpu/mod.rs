@@ -29,6 +29,15 @@ pub struct GpuReading {
     pub adapters: Vec<AdapterInfo>,
     pub adapter_used_mb: HashMap<u64, u64>,
     pub processes: Vec<ProcessGpuMem>,
+    pub engines: Vec<ProcEngineReading>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ProcEngineReading {
+    pub pid: u32,
+    pub luid: u64,
+    pub engine3d_pct: f32,
+    pub engine_compute_pct: f32,
 }
 
 pub trait GpuProbe: Send + Sync {

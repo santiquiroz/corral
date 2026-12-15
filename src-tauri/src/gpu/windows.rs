@@ -1,5 +1,5 @@
 use super::inventory::{is_phantom_adapter, KernelMarks, RawDxgiAdapter};
-use super::{is_real_adapter, pdh_names, AdapterInfo, GpuProbe, GpuReading};
+use super::{is_real_adapter, pdh_names, AdapterInfo, GpuProbe, GpuReading, ProcEngineReading};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use windows::core::{HSTRING, PCWSTR};
@@ -8,13 +8,14 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::System::Performance::{
     PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
-    PdhOpenQueryW, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_LARGE, PDH_HCOUNTER, PDH_HQUERY,
+    PdhOpenQueryW, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_FMT_LARGE, PDH_HCOUNTER, PDH_HQUERY,
     PDH_MORE_DATA,
 };
 
 const ADAPTER_USED: &str = r"\GPU Adapter Memory(*)\Dedicated Usage";
 const PROCESS_DEDICATED: &str = r"\GPU Process Memory(*)\Dedicated Usage";
 const PROCESS_SHARED: &str = r"\GPU Process Memory(*)\Shared Usage";
+const ENGINE_UTILIZATION: &str = r"\GPU Engine(*)\Utilization Percentage";
 
 pub struct WindowsGpuProbe;
 
@@ -28,9 +29,75 @@ impl GpuProbe for WindowsGpuProbe {
         Ok(GpuReading {
             adapter_used_mb: pdh_names::adapter_usage(&used),
             processes: pdh_names::aggregate_processes(&dedicated, &shared, &totals),
+            engines: read_engines(),
             adapters,
         })
     }
+}
+
+struct EngineCounter {
+    query: usize,
+    counter: usize,
+}
+
+impl EngineCounter {
+    fn open() -> Result<Self, String> {
+        let mut query = PDH_HQUERY::default();
+        check(unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) }, "PdhOpenQueryW")?;
+        let mut result = Self { query: query.0 as usize, counter: 0 };
+        let mut counter = PDH_HCOUNTER::default();
+        check(unsafe { PdhAddEnglishCounterW(query, &HSTRING::from(ENGINE_UTILIZATION), 0, &mut counter) }, "PdhAddEnglishCounterW")?;
+        result.counter = counter.0 as usize;
+        check(unsafe { PdhCollectQueryData(query) }, "PdhCollectQueryData")?;
+        Ok(result)
+    }
+
+    fn read(&self) -> Result<Vec<(String, f64)>, String> {
+        let query = PDH_HQUERY(self.query as *mut _);
+        check(unsafe { PdhCollectQueryData(query) }, "PdhCollectQueryData")?;
+        unsafe { read_engine_array(PDH_HCOUNTER(self.counter as *mut _)) }
+    }
+}
+
+impl Drop for EngineCounter {
+    fn drop(&mut self) {
+        unsafe { PdhCloseQuery(PDH_HQUERY(self.query as *mut _)) };
+    }
+}
+
+fn read_engines() -> Vec<ProcEngineReading> {
+    static COUNTER: OnceLock<Mutex<Option<EngineCounter>>> = OnceLock::new();
+    let mut counter = COUNTER.get_or_init(Default::default).lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(open) = counter.as_ref() else {
+        // Los contadores de porcentaje necesitan una muestra previa de otro tick.
+        *counter = EngineCounter::open().ok();
+        return Vec::new();
+    };
+    match open.read() {
+        Ok(samples) => pdh_names::aggregate_engines(&samples),
+        Err(_) => {
+            *counter = None;
+            Vec::new()
+        }
+    }
+}
+
+unsafe fn read_engine_array(counter: PDH_HCOUNTER) -> Result<Vec<(String, f64)>, String> {
+    let (mut size, mut count) = (0u32, 0u32);
+    let status = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut size, &mut count, None);
+    if status == 0 {
+        return Ok(Vec::new());
+    }
+    if status != PDH_MORE_DATA {
+        return Err(format!("PdhGetFormattedCounterArrayW: 0x{status:08x}"));
+    }
+    let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+    let items = buffer.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+    check(PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut size, &mut count, Some(items)), "PdhGetFormattedCounterArrayW")?;
+    Ok(std::slice::from_raw_parts(items, count as usize).iter()
+        .filter(|item| pdh_names::is_valid_sample(item.FmtValue.CStatus))
+        .map(|item| (item.szName.to_string().unwrap_or_default(), item.FmtValue.Anonymous.doubleValue))
+        .collect())
 }
 
 fn enumerate_adapters() -> Result<Vec<AdapterInfo>, String> {

@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod collector;
 pub mod claude_mem;
 pub mod commands;
@@ -84,3 +85,4 @@ mod tests {
         assert!(!should_keep_running(Some(0)));
     }
 }
+

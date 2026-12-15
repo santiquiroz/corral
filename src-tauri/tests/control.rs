@@ -29,7 +29,7 @@ impl ProcessSource for FakeProcs {
 }
 
 fn proc_at(pid: u32, name: &str, exe: &str, args: &[&str]) -> ProcInfo {
-    ProcInfo { pid, start_time: 100, name: name.into(), exe: Some(PathBuf::from(exe)), cmd: args.iter().map(|s| s.to_string()).collect(), cpu_pct: 0.0, ram_mb: 0 }
+    ProcInfo { pid, start_time: 100, name: name.into(), exe: Some(PathBuf::from(exe)), exe_path: exe.into(), cmd: args.iter().map(|s| s.to_string()).collect(), cpu_pct: 0.0, ram_mb: 0 }
 }
 
 #[tokio::test]

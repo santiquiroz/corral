@@ -1,4 +1,4 @@
-use super::ProcessGpuMem;
+use super::{ProcEngineReading, ProcessGpuMem};
 use std::collections::HashMap;
 
 const MIB: u64 = 1024 * 1024;
@@ -82,11 +82,55 @@ fn sum_by_process(samples: &[(String, i64)]) -> HashMap<(u32, u64), u64> {
     sums
 }
 
+pub fn aggregate_engines(samples: &[(String, f64)]) -> Vec<ProcEngineReading> {
+    let mut rows = HashMap::new();
+    for (instance, utilization) in samples {
+        if !utilization.is_finite() || *utilization < 0.0 {
+            continue;
+        }
+        let Some((pid, luid)) = parse_process_instance(instance) else { continue };
+        let Some(kind) = instance.split_once("_engtype_").map(|(_, kind)| kind.split('#').next().unwrap_or(kind)) else { continue };
+        if !matches!(kind, "3D" | "Compute") {
+            continue;
+        }
+        let row = rows.entry((pid, luid)).or_insert_with(|| ProcEngineReading { pid, luid, ..Default::default() });
+        match kind {
+            "3D" => row.engine3d_pct += *utilization as f32,
+            "Compute" => row.engine_compute_pct += *utilization as f32,
+            _ => unreachable!(),
+        }
+    }
+    let mut readings: Vec<_> = rows.into_values().collect();
+    readings.sort_by_key(|r| (r.pid, r.luid));
+    readings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const MIB: i64 = 1024 * 1024;
+
+    #[test]
+    fn engines_aggregate_real_instances_by_process_and_luid() {
+        let samples = vec![
+            ("pid_59380_luid_0x00000000_0x0001685a_phys_0_eng_0_engtype_3D".into(), 12.5),
+            ("pid_59380_luid_0x00000000_0x0001685a_phys_0_eng_1_engtype_3D#1".into(), 7.5),
+            ("pid_59380_luid_0x00000000_0x0001685a_phys_0_eng_2_engtype_Compute".into(), 5.0),
+            ("pid_59380_luid_0x00000001_0x0001685a_phys_0_engtype_3D".into(), 40.0),
+            ("pid_12_luid_0x00000000_0x0001685a_phys_0_engtype_Compute".into(), 8.0),
+            ("pid_12_luid_0x00000000_0x0001685a_phys_0_engtype_Copy".into(), 90.0),
+            ("pid_12_luid_0x00000000_0x0001685a_phys_0_engtype_3D".into(), f64::NAN),
+            ("bad".into(), 99.0),
+        ];
+        let rows = aggregate_engines(&samples);
+        assert_eq!(rows.len(), 3);
+        let row = rows.iter().find(|r| r.pid == 59380 && r.luid == 0x1685a).unwrap();
+        assert_eq!(row.engine3d_pct, 20.0);
+        assert_eq!(row.engine_compute_pct, 5.0);
+        assert_eq!(rows.iter().find(|r| r.luid == 0x1_0001685a).unwrap().engine3d_pct, 40.0);
+        assert_eq!(rows.iter().find(|r| r.pid == 12).unwrap().engine3d_pct, 0.0);
+    }
 
     #[test]
     fn samples_require_valid_or_new_data_status() {

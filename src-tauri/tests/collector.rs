@@ -63,6 +63,7 @@ impl ProcessSource for RunnerSource {
         vec![ProcInfo {
             pid: 59564, start_time: 1, name: "llama-server.exe".into(),
             exe: Some(PathBuf::from(r"C:\Ollama\lib\llama-server.exe")),
+            exe_path: r"C:\Ollama\lib\llama-server.exe".into(),
             cmd: vec!["--model".into(), r"C:\m\blobs\sha256-733ca5".into()],
             cpu_pct: 0.0, ram_mb: 1,
         }]

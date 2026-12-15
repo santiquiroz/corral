@@ -5,6 +5,7 @@ const LABELS: Record<Snapshot["status"], string> = {
   spilling: "Desbordando VRAM",
   paused: "En pausa",
   down: "Caído",
+  yielded: "Cedido al juego",
 };
 
 export default function StatusPill({ snapshot }: { snapshot: Snapshot | null }) {

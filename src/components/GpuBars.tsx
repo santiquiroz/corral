@@ -7,8 +7,9 @@ function Segment({ label, mb, total, kind }: { label: string; mb: number; total:
 }
 
 function AdapterBar({ adapter }: { adapter: Adapter }) {
-  const used = adapter.used_mb ?? adapter.ollama_mb;
-  const others = adapter.used_mb === null ? 0 : adapter.used_mb - adapter.ollama_mb;
+  const game = adapter.game_mb ?? 0;
+  const used = adapter.used_mb ?? adapter.ollama_mb + game;
+  const others = Math.max(used - adapter.ollama_mb - game, 0);
   return (
     <div className="gpu">
       <div className="gpu-head">
@@ -17,9 +18,11 @@ function AdapterBar({ adapter }: { adapter: Adapter }) {
       </div>
       <div className="bar">
         <Segment label="Ollama" mb={adapter.ollama_mb} total={adapter.total_mb} kind="ollama" />
+        <Segment label="Juego" mb={game} total={adapter.total_mb} kind="game" />
         <Segment label="Otros procesos" mb={others} total={adapter.total_mb} kind="others" />
         <Segment label="Libre" mb={adapter.total_mb - used} total={adapter.total_mb} kind="free" />
       </div>
+      {adapter.game_exe && <p className="game-legend"><span className="game-marker" aria-hidden="true" />{adapter.game_exe} · {formatMb(adapter.game_mb)}</p>}
     </div>
   );
 }

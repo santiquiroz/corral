@@ -59,6 +59,52 @@ pub struct Hook {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct YieldConfig {
+    pub enabled: bool,
+    pub action: YieldAction,
+    pub confirm_polls: u32,
+    pub clear_holdoff_secs: u64,
+    pub drain_timeout_secs: u64,
+    pub claude_mem: YieldClaudeMemConfig,
+}
+
+impl Default for YieldConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            action: YieldAction::Unload,
+            confirm_polls: 2,
+            clear_holdoff_secs: 30,
+            drain_timeout_secs: 10,
+            claude_mem: YieldClaudeMemConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum YieldAction {
+    #[default]
+    Unload,
+    Pause,
+    #[serde(rename = "unload_then_pause")]
+    UnloadThenPause,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct YieldClaudeMemConfig {
+    pub guard_fallback: bool,
+}
+
+impl Default for YieldClaudeMemConfig {
+    fn default() -> Self {
+        Self { guard_fallback: true }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Config {
     pub ollama_url: String,
     pub ollama_install_dir: PathBuf,
@@ -74,6 +120,7 @@ pub struct Config {
     #[serde(default)]
     pub gpu_hierarchy: Option<GpuHierarchy>,
     pub hooks: Vec<Hook>,
+    pub r#yield: YieldConfig,
 }
 
 impl Default for Config {
@@ -90,6 +137,7 @@ impl Default for Config {
             igpu_enabled: false,
             gpu_hierarchy: None,
             hooks: vec![claude_mem_hook()],
+            r#yield: YieldConfig::default(),
         }
     }
 }
@@ -291,6 +339,24 @@ pub fn validate_gpu_config_change(current: &Config, next: &Config) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn yield_defaults_and_nested_guard_roundtrip() {
+        let config: Config = toml::from_str("").unwrap();
+        assert!(!config.r#yield.enabled);
+        assert_eq!(config.r#yield.action, YieldAction::Unload);
+        assert_eq!(config.r#yield.confirm_polls, 2);
+        assert_eq!(config.r#yield.clear_holdoff_secs, 30);
+        assert_eq!(config.r#yield.drain_timeout_secs, 10);
+        assert!(config.r#yield.claude_mem.guard_fallback);
+        let encoded = toml::to_string(&config).unwrap();
+        assert!(encoded.contains("[yield.claude_mem]"));
+        assert_eq!(toml::from_str::<Config>(&encoded).unwrap().r#yield, config.r#yield);
+        let partial: Config = toml::from_str("[yield]\naction = 'unload_then_pause'\n[yield.claude_mem]\nguard_fallback = false").unwrap();
+        assert_eq!(partial.r#yield.action, YieldAction::UnloadThenPause);
+        assert_eq!(partial.r#yield.confirm_polls, 2);
+        assert!(!partial.r#yield.claude_mem.guard_fallback);
+    }
     use crate::gpu::inventory::GpuKey;
 
     const RX_HWID: &str = "1002:747e:2427148c";

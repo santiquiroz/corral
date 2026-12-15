@@ -1,9 +1,13 @@
 export type Field<T> = { kind: "ok"; value: T } | { kind: "unavailable"; value: string };
 export type PausedBy = "user" | "rule";
 export type OllamaState = { kind: "running" } | { kind: "paused"; by: PausedBy } | { kind: "down" };
-export type TrayStatus = "running" | "spilling" | "paused" | "down";
+export type TrayStatus = "running" | "spilling" | "paused" | "down" | "yielded";
 
-export interface Adapter { luid: number; name: string; total_mb: number; used_mb: number | null; ollama_mb: number; uma: boolean }
+export interface Adapter { luid: number; name: string; total_mb: number; used_mb: number | null; ollama_mb: number; game_mb: number | null; game_exe: string | null; uma: boolean }
+export type GameSignal = "Catalog" | "Engine3d" | "Foreground";
+export interface GameHit { pid: number; exe_name: string; signals: GameSignal[] }
+export interface GpuActivity { luid: number; game: GameHit | null }
+export type Activity = GpuActivity;
 export interface RunnerGpu { luid: number; dedicated_mb: number | null; shared_mb: number | null }
 export interface Runner {
   pid: number; model: string | null; gpus: RunnerGpu[]; dedicated_mb: number | null;
@@ -12,7 +16,7 @@ export interface Runner {
 export interface LoadedModel { name: string; digest: string; size_mb: number; vram_mb: number; context_length: number; expires_at: string }
 export interface Snapshot {
   taken_at_ms: number; state: OllamaState; status: TrayStatus; version: string | null;
-  adapters: Field<Adapter[]>; runners: Field<Runner[]>; loaded: Field<LoadedModel[]>;
+  adapters: Field<Adapter[]>; runners: Field<Runner[]>; loaded: Field<LoadedModel[]>; activity: GpuActivity[];
 }
 export interface InstalledModel {
   name: string; digest: string; size_mb: number; family: string; parameter_size: string;
@@ -49,4 +53,9 @@ export interface Config {
   ollama_url: string; ollama_install_dir: string; poll_panel_secs: number; poll_tray_secs: number;
   spill_floor_mb: number; resume_timeout_secs: number; load_keep_alive: string; hooks: Hook[];
   gpu_profile?: GpuProfile; igpu_enabled?: boolean; gpu_hierarchy: GpuHierarchy | null;
+  yield?: YieldConfig;
+}
+export interface YieldConfig {
+  enabled: boolean; action: "unload" | "pause" | "unload_then_pause"; confirm_polls: number;
+  clear_holdoff_secs: number; drain_timeout_secs: number; claude_mem: { guard_fallback: boolean };
 }

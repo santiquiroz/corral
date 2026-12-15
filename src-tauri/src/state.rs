@@ -7,6 +7,9 @@ use crate::procs::{ProcessSource, SysinfoSource};
 use crate::snapshot::{OllamaState, PausedBy, Snapshot};
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::collections::HashMap;
+use crate::activity::GpuActivity;
+use crate::gpu::GpuReading;
 
 pub struct AppState {
     pub config_path: PathBuf,
@@ -21,6 +24,9 @@ pub struct AppState {
     pub paused_by: Mutex<Option<PausedBy>>,
     pub notices: Mutex<Vec<String>>,
     pub latest: Mutex<Option<Snapshot>>,
+    pub activity: Mutex<HashMap<u64, GpuActivity>>,
+    pub activity_state: Mutex<HashMap<u64, (GpuActivity, u32)>>,
+    pub activity_gpu: Mutex<Option<Result<GpuReading, String>>>,
     pub blob_cache: tokio::sync::Mutex<BlobCache>,
     pub wake: tokio::sync::Notify,
     pub last_launch_env: Mutex<Vec<(String, Option<String>)>>,
@@ -41,6 +47,9 @@ impl AppState {
             paused_by: Mutex::new(None),
             notices: Mutex::new(Vec::new()),
             latest: Mutex::new(None),
+            activity: Mutex::new(HashMap::new()),
+            activity_state: Mutex::new(HashMap::new()),
+            activity_gpu: Mutex::new(None),
             blob_cache: tokio::sync::Mutex::new(BlobCache::default()),
             wake: tokio::sync::Notify::new(),
             last_launch_env: Mutex::new(Vec::new()),

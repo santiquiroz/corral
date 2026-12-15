@@ -28,6 +28,7 @@ export default function App() {
     setNotices((current) => current.includes(message) ? current : [...current, message]);
   }, []);
   const running = snapshot?.state.kind === "running";
+  const game = snapshot?.activity.find((activity) => activity.game)?.game;
 
   useEffect(() => {
     let active = true;
@@ -57,6 +58,7 @@ export default function App() {
       <header className="top">
         <h1>Corral</h1>
         <StatusPill snapshot={snapshot} />
+        {game && <span className="muted">Juego detectado: {game.exe_name}</span>}
         <button className="primary" disabled={busy || !snapshot} onClick={() => run(running ? pauseOllama : resumeOllama)}>
           {running ? "Pausar Ollama" : "Reanudar Ollama"}
         </button>

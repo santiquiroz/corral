@@ -45,6 +45,7 @@ pub enum TrayStatus {
     Spilling,
     Paused,
     Down,
+    Yielded,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -54,6 +55,8 @@ pub struct Adapter {
     pub total_mb: u64,
     pub used_mb: Option<u64>,
     pub ollama_mb: u64,
+    pub game_mb: Option<u64>,
+    pub game_exe: Option<String>,
     /// Memoria compartida con el sistema (integrada): no es VRAM dedicada.
     pub uma: bool,
 }
@@ -89,6 +92,7 @@ pub struct LoadedModel {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Snapshot {
+    pub activity: Vec<crate::activity::GpuActivity>,
     pub taken_at_ms: u64,
     pub state: OllamaState,
     pub status: TrayStatus,

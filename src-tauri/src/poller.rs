@@ -2,6 +2,10 @@ use crate::collector::{assemble, gather, CollectInputs};
 use crate::snapshot::{PausedBy, Snapshot};
 use crate::state::AppState;
 use crate::tray;
+use crate::activity::{evaluate_activity, foreground_fullscreen_pid, GameCatalog, ProcActivity, SeedGameCatalog};
+use crate::gpu::{GpuProbe, GpuReading};
+use crate::procs::{classify, OllamaRole, ProcInfo};
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -10,6 +14,7 @@ pub fn reconcile_paused(paused_by: Option<PausedBy>, version_ok: bool) -> Option
 }
 
 pub fn spawn(app: AppHandle) {
+    spawn_activity(app.clone());
     tauri::async_runtime::spawn(async move {
         loop {
             let state = app.state::<AppState>();
@@ -26,13 +31,90 @@ pub fn spawn(app: AppHandle) {
     });
 }
 
+fn spawn_activity(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let catalog = tauri::async_runtime::spawn_blocking(SeedGameCatalog::new).await;
+        let Ok(catalog) = catalog else { return };
+        let catalog = std::sync::Arc::new(catalog);
+        let mut interval = tokio::time::interval(Duration::from_secs(2));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            let config = app.state::<AppState>().config.read().await.clone();
+            let app = app.clone();
+            let catalog = catalog.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                observe_activity(&app.state::<AppState>(), &config, catalog.as_ref());
+            }).await;
+        }
+    });
+}
+
+fn observe_activity(state: &AppState, config: &crate::config::Config, catalog: &dyn GameCatalog) {
+    let processes = state.procs.list();
+    let gpu = state.gpu.read();
+    let rows = gpu.as_ref().map(|gpu| activity_inputs(&processes, gpu)).unwrap_or_default();
+    let engines = engine_pids(state, &processes, &config.ollama_install_dir);
+    let mut previous = state.activity_state.lock().unwrap();
+    let prev = previous.iter().map(|(&luid, (activity, _))| (luid, activity.clone())).collect();
+    let streaks = previous.iter().map(|(&luid, (_, count))| (luid, *count)).collect();
+    let (activity, counts) = evaluate_activity(
+        &rows, foreground_fullscreen_pid(), &engines, std::process::id(), catalog,
+        config.r#yield.confirm_polls, &prev, &streaks,
+    );
+    *previous = activity.iter().map(|(&luid, value)| (luid, (value.clone(), counts[&luid]))).collect();
+    *state.activity.lock().unwrap() = activity;
+    *state.activity_gpu.lock().unwrap() = Some(gpu);
+}
+
+fn engine_pids(state: &AppState, processes: &[ProcInfo], install_dir: &std::path::Path) -> HashSet<u32> {
+    if let Some(snapshot) = state.latest.lock().unwrap().as_ref() {
+        return snapshot.runners.as_ok().into_iter().flatten().map(|runner| runner.pid).collect();
+    }
+    processes.iter().filter(|p| classify(p, install_dir) == Some(OllamaRole::Runner)).map(|p| p.pid).collect()
+}
+
+fn activity_inputs(processes: &[ProcInfo], gpu: &GpuReading) -> Vec<ProcActivity> {
+    let processes: HashMap<u32, &ProcInfo> = processes.iter().map(|p| (p.pid, p)).collect();
+    let mut rows = HashMap::new();
+    for memory in &gpu.processes {
+        if let Some(process) = processes.get(&memory.pid) {
+            let row = rows.entry((memory.pid, memory.luid)).or_insert_with(|| activity_process(process, memory.luid));
+            row.dedicated_mb = memory.dedicated_mb;
+        }
+    }
+    for engine in &gpu.engines {
+        if let Some(process) = processes.get(&engine.pid) {
+            let row = rows.entry((engine.pid, engine.luid)).or_insert_with(|| activity_process(process, engine.luid));
+            row.engine3d_pct = engine.engine3d_pct;
+            row.engine_compute_pct = engine.engine_compute_pct;
+        }
+    }
+    rows.into_values().collect()
+}
+
+fn activity_process(process: &ProcInfo, luid: u64) -> ProcActivity {
+    ProcActivity { pid: process.pid, exe_path: process.exe_path.clone(), exe_name: process.name.clone(),
+        luid, dedicated_mb: None, engine3d_pct: 0.0, engine_compute_pct: 0.0 }
+}
+
+struct CachedGpu(Result<GpuReading, String>);
+
+impl GpuProbe for CachedGpu {
+    fn read(&self) -> Result<GpuReading, String> { self.0.clone() }
+}
+
 async fn tick(state: &AppState) -> Snapshot {
     let _lifecycle = state.lifecycle.lock().await;
     let client = state.client.read().await.clone();
     let config = state.config.read().await.clone();
     let paused_by = *state.paused_by.lock().unwrap();
     let mut cache = state.blob_cache.lock().await;
-    let inputs = gather(&client, state.gpu.as_ref(), state.procs.as_ref(), &mut cache, &config.ollama_install_dir, paused_by, config.spill_floor_mb, now_ms()).await;
+    let cached = state.activity_gpu.lock().unwrap().clone().map(CachedGpu);
+    let probe: &dyn GpuProbe = cached.as_ref().map(|gpu| gpu as &dyn GpuProbe).unwrap_or(state.gpu.as_ref());
+    let mut inputs = gather(&client, probe, state.procs.as_ref(), &mut cache, &config.ollama_install_dir, paused_by, config.spill_floor_mb, now_ms()).await;
+    inputs.activity = state.activity.lock().unwrap().values().cloned().collect();
+    inputs.activity.sort_by_key(|activity| activity.luid);
     let reconciled = reconcile_paused(paused_by, inputs.version.is_ok());
     *state.paused_by.lock().unwrap() = reconciled;
     assemble(&CollectInputs { paused_by: reconciled, ..inputs })

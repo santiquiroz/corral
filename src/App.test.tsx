@@ -61,6 +61,14 @@ test("en pausa el botón reanuda", async () => {
   expect(api.resumeOllama).toHaveBeenCalled();
 });
 
+test("muestra el juego detectado sin pausar ni cambiar la acción primaria", () => {
+  current.snapshot = { ...runningSnapshot, activity: [{ luid: 1, game: { pid: 42, exe_name: "juego.exe", signals: ["Catalog"] } }] };
+  render(<App />);
+  expect(screen.getByText("Juego detectado: juego.exe")).toHaveClass("muted");
+  expect(screen.getByRole("button", { name: "Pausar Ollama" })).toBeEnabled();
+  expect(api.pauseOllama).not.toHaveBeenCalled();
+});
+
 test("un error de la acción se muestra", async () => {
   current.snapshot = runningSnapshot;
   api.pauseOllama.mockRejectedValueOnce("quedaron procesos de Ollama vivos: [3]");

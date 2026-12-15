@@ -8,6 +8,7 @@ pub struct ProcInfo {
     pub start_time: u64,
     pub name: String,
     pub exe: Option<PathBuf>,
+    pub exe_path: String,
     pub cmd: Vec<String>,
     pub cpu_pct: f32,
     pub ram_mb: u64,
@@ -133,6 +134,7 @@ impl ProcessSource for SysinfoSource {
                 start_time: p.start_time(),
                 name: p.name().to_string_lossy().into_owned(),
                 exe: p.exe().map(Path::to_path_buf),
+                exe_path: p.exe().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
                 cmd: p
                     .cmd()
                     .iter()
@@ -168,6 +170,7 @@ mod tests {
             start_time: 100,
             name: name.into(),
             exe: Some(PathBuf::from(exe)),
+            exe_path: exe.into(),
             cmd: cmd.iter().map(|s| s.to_string()).collect(),
             cpu_pct: 0.0,
             ram_mb: 0,

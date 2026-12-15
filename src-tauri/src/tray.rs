@@ -14,6 +14,7 @@ pub fn status_color(status: TrayStatus) -> [u8; 3] {
         TrayStatus::Running => [0x2e, 0xcc, 0x71],
         TrayStatus::Spilling => [0xf5, 0xa6, 0x23],
         TrayStatus::Paused => [0x8a, 0x93, 0x9b],
+        TrayStatus::Yielded => [0x8a, 0x93, 0x9b],
         TrayStatus::Down => [0xe7, 0x4c, 0x3c],
     }
 }
@@ -46,6 +47,7 @@ pub fn tooltip(snapshot: &Snapshot) -> String {
         TrayStatus::Running => "corriendo",
         TrayStatus::Spilling => "desbordando VRAM",
         TrayStatus::Paused => "en pausa",
+        TrayStatus::Yielded => "cedido al juego",
         TrayStatus::Down => "caído",
     };
     let mut text = format!("Corral · {state}");
@@ -179,7 +181,7 @@ mod tests {
         let loaded = models.into_iter().map(|(name, vram)| LoadedModel {
             name: name.into(), digest: String::new(), size_mb: vram, vram_mb: vram, context_length: 32768, expires_at: String::new(),
         }).collect();
-        Snapshot { taken_at_ms: 0, state, status, version: Some("0.35.1".into()), adapters: Field::Ok(vec![]), runners: Field::Ok(vec![]), loaded: Field::Ok(loaded) }
+        Snapshot { activity: vec![], taken_at_ms: 0, state, status, version: Some("0.35.1".into()), adapters: Field::Ok(vec![]), runners: Field::Ok(vec![]), loaded: Field::Ok(loaded) }
     }
 
     #[test]
