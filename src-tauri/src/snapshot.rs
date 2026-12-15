@@ -54,6 +54,8 @@ pub struct Adapter {
     pub total_mb: u64,
     pub used_mb: Option<u64>,
     pub ollama_mb: u64,
+    /// Memoria compartida con el sistema (integrada): no es VRAM dedicada.
+    pub uma: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

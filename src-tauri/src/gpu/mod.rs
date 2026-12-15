@@ -1,4 +1,7 @@
+pub mod inventory;
 pub mod pdh_names;
+#[cfg(windows)]
+pub mod win_ffi;
 #[cfg(windows)]
 pub mod windows;
 
@@ -9,6 +12,8 @@ pub struct AdapterInfo {
     pub luid: u64,
     pub name: String,
     pub total_mb: u64,
+    /// Memoria compartida con el sistema (integrada); `false` si no se pudo leer.
+    pub uma: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

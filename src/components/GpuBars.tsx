@@ -12,7 +12,7 @@ function AdapterBar({ adapter }: { adapter: Adapter }) {
   return (
     <div className="gpu">
       <div className="gpu-head">
-        <strong>{adapter.name}</strong>
+        <strong>{adapter.uma ? `${adapter.name} (UMA)` : adapter.name}</strong>
         <span className="mono">{formatMb(adapter.used_mb)} / {formatMb(adapter.total_mb)}</span>
       </div>
       <div className="bar">

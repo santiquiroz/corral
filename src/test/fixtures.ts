@@ -7,7 +7,7 @@ export const runningSnapshot: Snapshot = {
   state: { kind: "running" },
   status: "running",
   version: "0.35.1",
-  adapters: { kind: "ok", value: [{ luid: RX, name: "AMD Radeon RX 7800 XT", total_mb: 16368, used_mb: 14691, ollama_mb: 7819 }] },
+  adapters: { kind: "ok", value: [{ luid: RX, name: "AMD Radeon RX 7800 XT", total_mb: 16368, used_mb: 14691, ollama_mb: 7819, uma: false }] },
   runners: { kind: "ok", value: [{ pid: 7, model: "qwen3.5-mem:latest", gpus: [{ luid: RX, dedicated_mb: 7819, shared_mb: 0 }], dedicated_mb: 7819, shared_mb: 0, cpu_pct: 3.2, ram_mb: 900, spilling: false }] },
   loaded: { kind: "ok", value: [{ name: "qwen3.5-mem:latest", digest: "41d7", size_mb: 6279, vram_mb: 6279, context_length: 32768, expires_at: "" }] },
 };

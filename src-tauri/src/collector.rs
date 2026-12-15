@@ -95,6 +95,7 @@ fn build_adapters(runners: &Field<Vec<Runner>>, gpu: &Result<GpuReading, String>
                 total_mb: a.total_mb,
                 used_mb: reading.adapter_used_mb.get(&a.luid).and_then(|used| sanitize_mb(*used, a.total_mb)),
                 ollama_mb: runners.iter().flat_map(|r| &r.gpus).filter(|g| g.luid == a.luid).filter_map(|g| g.dedicated_mb).sum(),
+                uma: a.uma,
             })
             .collect(),
     )
@@ -252,7 +253,7 @@ mod tests {
 
     fn reading(dedicated: Option<u64>, shared: u64) -> GpuReading {
         GpuReading {
-            adapters: vec![AdapterInfo { luid: RX, name: "AMD Radeon RX 7800 XT".into(), total_mb: 16368 }],
+            adapters: vec![AdapterInfo { luid: RX, name: "AMD Radeon RX 7800 XT".into(), total_mb: 16368, uma: false }],
             adapter_used_mb: HashMap::from([(RX, 14691)]),
             processes: vec![ProcessGpuMem { pid: 7, luid: RX, dedicated_mb: dedicated, shared_mb: Some(shared) }],
         }
@@ -288,7 +289,7 @@ mod tests {
     fn two_gpu_inputs(secondary_shared: u64) -> CollectInputs {
         let mut data = inputs();
         let gpu = data.gpu.as_mut().unwrap();
-        gpu.adapters.push(AdapterInfo { luid: 2, name: "GPU secundaria".into(), total_mb: 8192 });
+        gpu.adapters.push(AdapterInfo { luid: 2, name: "GPU secundaria".into(), total_mb: 8192, uma: true });
         gpu.adapter_used_mb.insert(2, 2000);
         gpu.processes.push(ProcessGpuMem { pid: 7, luid: 2, dedicated_mb: Some(1000), shared_mb: Some(secondary_shared) });
         data
@@ -299,6 +300,7 @@ mod tests {
         let snap = assemble(&two_gpu_inputs(0));
         let adapters = snap.adapters.as_ok().unwrap();
         assert_eq!(adapters.iter().map(|a| a.ollama_mb).collect::<Vec<_>>(), vec![7819, 1000]);
+        assert_eq!(adapters.iter().map(|a| a.uma).collect::<Vec<_>>(), vec![false, true]);
         assert_eq!(snap.runners.as_ok().unwrap()[0].dedicated_mb, Some(8819));
     }
 
@@ -370,7 +372,7 @@ mod tests {
     #[test]
     fn phantom_dxgi_adapters_without_pdh_counters_are_hidden() {
         let mut gpu = reading(Some(7819), 0);
-        gpu.adapters.push(AdapterInfo { luid: 160223, name: "AMD Radeon RX 7800 XT".into(), total_mb: 16177 });
+        gpu.adapters.push(AdapterInfo { luid: 160223, name: "AMD Radeon RX 7800 XT".into(), total_mb: 16177, uma: false });
         let snap = assemble(&CollectInputs { gpu: Ok(gpu), ..inputs() });
         assert_eq!(snap.adapters.as_ok().unwrap().len(), 1);
     }
@@ -379,7 +381,7 @@ mod tests {
     fn without_any_pdh_adapter_counters_all_adapters_are_kept() {
         let mut gpu = reading(Some(7819), 0);
         gpu.adapter_used_mb.clear();
-        gpu.adapters.push(AdapterInfo { luid: 160223, name: "AMD Radeon RX 7800 XT".into(), total_mb: 16177 });
+        gpu.adapters.push(AdapterInfo { luid: 160223, name: "AMD Radeon RX 7800 XT".into(), total_mb: 16177, uma: false });
         let snap = assemble(&CollectInputs { gpu: Ok(gpu), ..inputs() });
         assert_eq!(snap.adapters.as_ok().unwrap().len(), 2);
     }

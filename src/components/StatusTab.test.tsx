@@ -15,6 +15,16 @@ test("muestra la GPU con la parte de Ollama, otros y libre", () => {
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
+test("marca la integrada como memoria compartida (UMA)", () => {
+  const adapters = runningSnapshot.adapters.kind === "ok" ? runningSnapshot.adapters.value : [];
+  const igpu = { luid: 2, name: "AMD Radeon(TM) Graphics", total_mb: 16384, used_mb: 300, ollama_mb: 0, uma: true };
+  const snap = { ...runningSnapshot, adapters: { kind: "ok" as const, value: [...adapters, igpu] } };
+  render(<StatusTab snapshot={snap} onPause={() => {}} onUnload={() => {}} />);
+  const gpus = screen.getByRole("region", { name: "Uso de VRAM por GPU" });
+  expect(within(gpus).getByText("AMD Radeon(TM) Graphics (UMA)")).toBeInTheDocument();
+  expect(within(gpus).getByText("AMD Radeon RX 7800 XT")).toBeInTheDocument();
+});
+
 test("avisa del desborde con el modelo y la memoria compartida", () => {
   render(<StatusTab snapshot={spillingSnapshot} onPause={() => {}} onUnload={() => {}} />);
   expect(screen.getByRole("alert")).toHaveTextContent("qwen3.5-mem:latest está desbordando 729 MB");
@@ -37,7 +47,7 @@ test("lista todas las GPU del runner con memoria dedicada", () => {
   const adapters = runningSnapshot.adapters.kind === "ok" ? runningSnapshot.adapters.value : [];
   const snap = {
     ...runningSnapshot,
-    adapters: { kind: "ok" as const, value: [...adapters, { luid: 2, name: "GPU secundaria", total_mb: 8192, used_mb: 2000, ollama_mb: 1000 }] },
+    adapters: { kind: "ok" as const, value: [...adapters, { luid: 2, name: "GPU secundaria", total_mb: 8192, used_mb: 2000, ollama_mb: 1000, uma: false }] },
     runners: { kind: "ok" as const, value: [{ ...runner!, gpus: [{ luid: adapters[0].luid, dedicated_mb: 7819, shared_mb: 0 }, { luid: 2, dedicated_mb: 1000, shared_mb: 729 }, { luid: 3, dedicated_mb: 0, shared_mb: 0 }] }] },
   };
   render(<StatusTab snapshot={snap} onPause={() => {}} onUnload={() => {}} />);
