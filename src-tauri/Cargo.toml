@@ -1,6 +1,6 @@
 [package]
 name = "corral"
-version = "0.1.0"
+version = "0.2.0"
 description = "Monitor y gestor de Ollama con telemetría de GPU sin depender del fabricante"
 authors = ["Santiago Quiroz"]
 license = "AGPL-3.0-only"
