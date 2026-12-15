@@ -104,8 +104,10 @@ pub fn probe_inventory() -> Result<Vec<GpuIdentity>, String> {
     {
         let dxgi = crate::gpu::windows::enumerate_raw_adapters()?;
         let child = run_probe_child(PROBE_TIMEOUT)?;
-        // Sin el mapa `supported` de Ollama todavía: toda GPU con índice HIP cuenta como usable.
-        let rocm_supported = std::collections::HashSet::new();
+        if !child.errors.is_empty() {
+            return Err(format!("Fallaron las sondas de GPUs: {}", child.errors.join("; ")));
+        }
+        let rocm_supported = crate::ollama_gpus::list_rocm_supported();
         Ok(super::merge_inventory(&dxgi, &child.hip, &child.vulkan, &rocm_supported))
     }
     #[cfg(not(windows))]

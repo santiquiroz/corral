@@ -67,7 +67,7 @@ export default function SettingsTab() {
           <option value="-1">Siempre</option>
         </select>
       </label>
-      <GpuSettings profile={config.gpu_profile} igpuEnabled={config.igpu_enabled} disabled={saveBusy} onBusy={setGpuBusy} onApplied={(gpu_profile, igpu_enabled) => setConfig((current) => current ? { ...current, gpu_profile, igpu_enabled } : current)} />
+      <GpuSettings hierarchy={config.gpu_hierarchy} disabled={saveBusy} onBusy={setGpuBusy} onApplied={(gpu_hierarchy) => setConfig((current) => current ? { ...current, gpu_hierarchy } : current)} />
       <h2>Avisos al reanudar</h2>
       {config.hooks.map((h, i) => (
         <label className="row" key={h.name}>

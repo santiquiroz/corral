@@ -58,7 +58,12 @@ button.primary { background: var(--ink); color: var(--bg); border-color: var(--i
 .seg-ollama { background: var(--ollama); } .seg-others { background: var(--others); } .seg-free { background: var(--free); }
 .spill { background: color-mix(in srgb, var(--warn) 14%, var(--panel)); border: 1px solid var(--warn); border-radius: var(--radius); padding: 12px 16px; margin-bottom: 16px; }
 .spill p { margin: 0 0 8px; }
-h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 18px 0 8px; }
+h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 18px 0 8px; }
+.badge { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; }
+.gpu-hierarchy { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 8px; }
+.gpu-hierarchy-row { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.gpu-hierarchy-row > .row { flex-wrap: wrap; }
+.gpu-drag-handle { cursor: grab; }
 table { width: 100%; border-collapse: collapse; background: var(--panel); border-radius: var(--radius); overflow: hidden; }
 .table-scroll { overflow-x: auto; max-width: 100%; }
 .models { width: 100%; }

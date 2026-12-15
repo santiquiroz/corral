@@ -14,20 +14,20 @@ test("Estado detecta un modelo de claude-mem ausente con icono y texto", async (
   await expect(card).toHaveCount(0);
 });
 
-test("aplicar una GPU requiere confirmar el reinicio y guarda la selección", async ({ page }) => {
+test("aplicar la jerarquía de GPUs requiere confirmar el reinicio", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("tab", { name: "Ajustes" }).click();
-  await expect(page.getByText(/AMD Radeon RX 7800 XT · ROCm · discreta/)).toBeVisible();
-  await page.getByLabel("Solo una GPU", { exact: true }).check();
-  await page.getByLabel("GPU seleccionada").selectOption("ROCm:0");
-  await page.getByLabel("Incluir GPU integrada").check();
+  await expect(page.getByRole("heading", { name: "GPUs para Ollama" })).toBeVisible();
+  await expect(page.getByText("AMD Radeon RX 7800 XT")).toBeVisible();
+  await page.getByLabel("Usar AMD Radeon(TM) Graphics").check();
   await page.getByRole("button", { name: "Aplicar y reiniciar Ollama", exact: true }).click();
   await expect(page.getByText("Ollama se reiniciará; claude-mem conserva su cola")).toBeVisible();
-  expect(await page.evaluate(() => (window as unknown as { __corralCalls: { cmd: string }[] }).__corralCalls.filter((call) => call.cmd === "apply_gpu_profile"))).toHaveLength(0);
+  expect(await page.evaluate(() => (window as unknown as { __corralCalls: { cmd: string }[] }).__corralCalls.filter((call) => call.cmd === "apply_gpu_hierarchy"))).toHaveLength(0);
   await page.getByRole("button", { name: "Confirmar y reiniciar Ollama" }).click();
-  await expect(page.getByText("Perfil GPU aplicado.")).toBeVisible();
-  const calls = await page.evaluate(() => (window as unknown as { __corralCalls: { cmd: string; args: unknown }[] }).__corralCalls);
-  expect(calls.find((call) => call.cmd === "apply_gpu_profile")?.args).toEqual({ profile: { kind: "single", library: "ROCm", filter_id: "0" }, igpuEnabled: true });
+  await expect(page.getByText(/Jerarquía de GPUs aplicada/)).toBeVisible();
+  const calls = await page.evaluate(() => (window as unknown as { __corralCalls: { cmd: string; args: { hierarchy?: { devices: { enabled: boolean }[] } } }[] }).__corralCalls);
+  const applied = calls.find((call) => call.cmd === "apply_gpu_hierarchy")?.args.hierarchy;
+  expect(applied?.devices.some((device) => device.enabled)).toBe(true);
 });
 
 test("cargar un modelo usa la duración guardada y actualiza su estado", async ({ page }) => {

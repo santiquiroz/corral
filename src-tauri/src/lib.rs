@@ -4,6 +4,7 @@ pub mod commands;
 pub mod config;
 pub mod control;
 pub mod gpu;
+pub mod hierarchy_env;
 pub mod hooks;
 pub mod ollama;
 pub mod ollama_gpus;
@@ -47,7 +48,10 @@ pub fn run() {
             commands::get_config,
             commands::save_config,
             commands::list_ollama_gpus,
-            commands::apply_gpu_profile,
+            commands::list_gpu_inventory,
+            commands::list_gpu_locations,
+            commands::preview_gpu_hierarchy,
+            commands::apply_gpu_hierarchy,
             commands::claude_mem_status,
         ])
         .setup(|app| {
@@ -56,6 +60,7 @@ pub fn run() {
                 tray::show_panel(app.handle());
             }
             poller::spawn(app.handle().clone());
+            commands::initialize_gpu_hierarchy(app.handle().clone());
             Ok(())
         })
         .build(tauri::generate_context!())

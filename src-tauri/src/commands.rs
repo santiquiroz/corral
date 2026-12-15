@@ -1,11 +1,14 @@
-use crate::config::{self, Config, GpuProfile};
+use crate::config::{self, Config, GpuHierarchy, HierarchyMode};
 use crate::control::{self, PauseReport, ResumeReport};
+use crate::gpu::inventory::{match_hierarchy, reconcile_hierarchy, ResolvedGpu};
+use crate::hierarchy_env::{fallback_env, hierarchy_env, persisted_vars};
 use crate::ollama::{InstalledModel, OllamaClient};
+use crate::ollama_gpus::{verify_discovery, Mismatch};
 use crate::snapshot::{PausedBy, Snapshot};
 use crate::state::AppState;
 use serde::Serialize;
-use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Clone, Serialize)]
 struct PullProgressEvent {
@@ -54,7 +57,7 @@ pub async fn do_resume(app: &AppHandle, state: &AppState) -> Result<ResumeReport
 }
 
 async fn resume_locked(app: &AppHandle, state: &AppState) -> Result<ResumeReport, String> {
-    let result = resume_action(state).await;
+    let result = resume_action(Some(app), state).await;
     match &result {
         Err(message) => push_notice(app, state, message.clone()),
         Ok(report) => {
@@ -66,15 +69,46 @@ async fn resume_locked(app: &AppHandle, state: &AppState) -> Result<ResumeReport
     result
 }
 
-async fn resume_action(state: &AppState) -> Result<ResumeReport, String> {
+fn launch_env_for_hierarchy(
+    hierarchy: &GpuHierarchy,
+    inventory: Result<Vec<crate::gpu::inventory::GpuIdentity>, String>,
+) -> (Vec<(String, Option<String>)>, Option<String>) {
+    match inventory {
+        Ok(inventory) => {
+            let (devices, _) = reconcile_hierarchy(&hierarchy.devices, &inventory, hierarchy.new_discrete);
+            let resolved = match_hierarchy(&devices, &inventory);
+            match hierarchy_env(&resolved, hierarchy.mode) {
+                Ok(env) => (env, None),
+                Err(message) => (fallback_env(hierarchy), Some(format!("Se usa el entorno sin índices: {message}"))),
+            }
+        }
+        Err(message) => (fallback_env(hierarchy), Some(format!("Sonda de GPUs fallida; entorno sin índices: {message}"))),
+    }
+}
+
+async fn resume_action(app: Option<&AppHandle>, state: &AppState) -> Result<ResumeReport, String> {
     *state.paused_by.lock().unwrap() = None;
     let client = state.client.read().await.clone();
     let config = state.config.read().await.clone();
     let timeout = Duration::from_secs(config.resume_timeout_secs);
-    let env = crate::ollama_gpus::gpu_profile_env(&config.gpu_profile, config.igpu_enabled, std::env::consts::OS);
+    let (env, notice) = if let Some(hierarchy) = &config.gpu_hierarchy {
+        let inventory = fresh_inventory().await;
+        launch_env_for_hierarchy(hierarchy, inventory)
+    } else {
+        (
+            crate::ollama_gpus::gpu_profile_env(&config.gpu_profile, config.igpu_enabled, std::env::consts::OS),
+            None,
+        )
+    };
+    if let (Some(app), Some(message)) = (app, notice) {
+        push_notice(app, state, message);
+    }
     let result = control::resume(&client, state.launcher.as_ref(), &config.ollama_install_dir, &config.hooks, &state.http, &env, timeout)
         .await
         .map_err(|e| e.to_string());
+    if result.as_ref().is_ok_and(|report| report.launched) {
+        *state.last_launch_env.lock().unwrap() = env;
+    }
     state.wake.notify_one();
     result
 }
@@ -176,19 +210,18 @@ pub async fn list_ollama_gpus() -> Result<Vec<crate::ollama_gpus::OllamaGpu>, St
     tauri::async_runtime::spawn_blocking(crate::ollama_gpus::list_ollama_gpus).await.map_err(|e| e.to_string())
 }
 
-async fn save_gpu_selection(state: &AppState, profile: GpuProfile, igpu_enabled: bool) -> Result<(), String> {
+async fn save_hierarchy(state: &AppState, hierarchy: GpuHierarchy) -> Result<(), String> {
     let mut current = state.config.write().await;
-    let next = config::validate(Config { gpu_profile: profile, igpu_enabled, ..current.clone() })?;
+    let next = config::validate(Config { gpu_hierarchy: Some(hierarchy), ..current.clone() })?;
     config::save(&state.config_path, &next)?;
     *current = next;
     Ok(())
 }
 
-pub async fn apply_gpu_profile_with<P, PF, R, F>(
+pub async fn apply_gpu_hierarchy_with<P, PF, R, F>(
     state: &AppState,
-    profile: GpuProfile,
-    igpu_enabled: bool,
-    gpus: &[crate::ollama_gpus::OllamaGpu],
+    hierarchy: GpuHierarchy,
+    resolved: &[ResolvedGpu],
     persist: P,
     restart: R,
 ) -> Result<(), String>
@@ -199,33 +232,164 @@ where
     F: std::future::Future<Output = Result<(), String>>,
 {
     let _profile_action = state.gpu_profile_apply.lock().await;
-    crate::ollama_gpus::validate_gpu_profile(&profile, gpus)?;
-    let env = crate::ollama_gpus::gpu_profile_env(&profile, igpu_enabled, std::env::consts::OS);
-    save_gpu_selection(state, profile, igpu_enabled).await?;
-    persist(&env).await?;
+    let env = hierarchy_env(resolved, hierarchy.mode)?;
+    let to_persist = persisted_vars(&env);
+    save_hierarchy(state, hierarchy).await?;
+    persist(&to_persist).await?;
     let _lifecycle = state.lifecycle.lock().await;
     restart().await
-}
-
-#[tauri::command]
-pub async fn apply_gpu_profile(app: AppHandle, state: State<'_, AppState>, profile: GpuProfile, igpu_enabled: bool) -> Result<(), String> {
-    let result = apply_gpu_profile_action(&app, &state, profile, igpu_enabled).await;
-    if let Err(message) = &result {
-        push_notice(&app, &state, message.clone());
-    }
-    result
 }
 
 async fn persist_gpu_env(env: Vec<(String, Option<String>)>) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || crate::user_env::persist(&env)).await.map_err(|e| e.to_string())?
 }
 
-async fn apply_gpu_profile_action(app: &AppHandle, state: &AppState, profile: GpuProfile, igpu_enabled: bool) -> Result<(), String> {
-    let gpus = list_ollama_gpus().await?;
-    apply_gpu_profile_with(state, profile, igpu_enabled, &gpus, |env| persist_gpu_env(env.to_vec()), || async {
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+async fn wait_discovery_after(launch_ms: i64, timeout: Duration) -> Vec<crate::ollama_gpus::OllamaGpu> {
+    let deadline = Instant::now() + timeout;
+    let mut previous = Vec::new();
+    loop {
+        let gpus = tauri::async_runtime::spawn_blocking(move || crate::ollama_gpus::list_ollama_gpus_after(launch_ms)).await.unwrap_or_default();
+        if gpus.iter().any(|gpu| !gpu.dropped) && gpus == previous {
+            return gpus;
+        }
+        if Instant::now() >= deadline {
+            return gpus;
+        }
+        previous = gpus;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+async fn apply_gpu_hierarchy_action(app: &AppHandle, state: &AppState, hierarchy: GpuHierarchy) -> Result<Vec<Mismatch>, String> {
+    let inventory = tauri::async_runtime::spawn_blocking(crate::gpu::inventory::probe::probe_inventory)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e)?;
+    let resolved = match_hierarchy(&hierarchy.devices, &inventory);
+    let launch_ms = std::sync::Mutex::new(0);
+    apply_gpu_hierarchy_with(state, hierarchy.clone(), &resolved, |env| persist_gpu_env(env.to_vec()), || async {
         pause_locked(app, state).await?;
+        *launch_ms.lock().unwrap() = now_ms();
         resume_locked(app, state).await.map(|_| ())
-    }).await
+    })
+    .await?;
+    let launched_at = *launch_ms.lock().unwrap();
+    let observed = wait_discovery_after(launched_at, Duration::from_secs(30)).await;
+    let mismatches = verify_discovery(&discovery_expected(&hierarchy, &resolved), &observed);
+    for mismatch in &mismatches {
+        push_notice(app, state, format!("Ollama ve {}, la jerarquía pide {}", mismatch.observed, mismatch.expected));
+    }
+    Ok(mismatches)
+}
+
+fn discovery_expected(hierarchy: &GpuHierarchy, resolved: &[ResolvedGpu]) -> Vec<ResolvedGpu> {
+    let enabled = resolved.iter().filter(|gpu| gpu.entry.enabled && !matches!(gpu.status, crate::gpu::inventory::MatchStatus::Absent | crate::gpu::inventory::MatchStatus::Ambiguous));
+    let limit = if hierarchy.mode == HierarchyMode::FirstOnly { 1 } else { usize::MAX };
+    enabled.take(limit).cloned().collect()
+}
+
+async fn fresh_inventory() -> Result<Vec<crate::gpu::inventory::GpuIdentity>, String> {
+    tauri::async_runtime::spawn_blocking(crate::gpu::inventory::probe::probe_inventory).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn apply_gpu_hierarchy(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    hierarchy: GpuHierarchy,
+) -> Result<Vec<Mismatch>, String> {
+    let result = apply_gpu_hierarchy_action(&app, &state, hierarchy).await;
+    if let Err(message) = &result {
+        push_notice(&app, &state, message.clone());
+    }
+    result
+}
+
+#[tauri::command]
+pub async fn preview_gpu_hierarchy(hierarchy: GpuHierarchy) -> Result<Vec<(String, Option<String>)>, String> {
+    let inventory = tauri::async_runtime::spawn_blocking(crate::gpu::inventory::probe::probe_inventory)
+        .await
+        .map_err(|e| e.to_string())??;
+    let resolved = match_hierarchy(&hierarchy.devices, &inventory);
+    hierarchy_env(&resolved, hierarchy.mode)
+}
+
+#[tauri::command]
+pub async fn list_gpu_locations(hwid: String) -> Result<Vec<String>, String> {
+    Ok(fresh_inventory().await?.into_iter()
+        .filter(|gpu| gpu.key.hwid == hwid)
+        .filter_map(|gpu| gpu.key.pci)
+        .collect())
+}
+
+#[tauri::command]
+pub async fn list_gpu_inventory(app: AppHandle, state: State<'_, AppState>) -> Result<Vec<ResolvedGpu>, String> {
+    let inventory = tauri::async_runtime::spawn_blocking(crate::gpu::inventory::probe::probe_inventory)
+        .await
+        .map_err(|e| e.to_string())??;
+    let ollama = tauri::async_runtime::spawn_blocking(crate::ollama_gpus::list_ollama_gpus)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut config = state.config.write().await;
+    let before = config.clone();
+    if config.gpu_hierarchy.is_none() && !inventory.is_empty() {
+        let profile = config.gpu_profile.clone();
+        let igpu = config.igpu_enabled;
+        let cleanup = tauri::async_runtime::spawn_blocking(move || crate::user_env::cleanup_legacy_gpu_vars(&profile, igpu))
+            .await.map_err(|error| error.to_string())??;
+        for warning in cleanup {
+            push_notice(&app, &state, warning);
+        }
+    }
+    if let Some(warning) = config::migrate_if_needed(&mut config, &inventory, &ollama) {
+        push_notice(&app, &state, warning);
+    }
+    let hierarchy = config.gpu_hierarchy.clone().unwrap_or_default();
+    let mut resolved = match_hierarchy(&hierarchy.devices, &inventory);
+    let (devices, _) = reconcile_hierarchy(&hierarchy.devices, &inventory, hierarchy.new_discrete);
+    for (gpu, entry) in resolved.iter_mut().zip(&devices) {
+        gpu.entry = entry.clone();
+    }
+    if devices != hierarchy.devices {
+        let next = GpuHierarchy { devices: devices.clone(), ..hierarchy };
+        let next = config::validate(Config { gpu_hierarchy: Some(next.clone()), ..config.clone() })?;
+        *config = next;
+    }
+    if *config != before {
+        config::save(&state.config_path, &config)?;
+    }
+    Ok(resolved)
+}
+
+pub fn initialize_gpu_hierarchy(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        if let Err(message) = check_startup_hierarchy(&app, &state).await {
+            push_notice(&app, &state, format!("No se pudo comprobar la jerarquía al iniciar: {message}"));
+        }
+    });
+}
+
+async fn check_startup_hierarchy(app: &AppHandle, state: &State<'_, AppState>) -> Result<(), String> {
+    let resolved = list_gpu_inventory(app.clone(), app.state::<AppState>()).await?;
+    let config = state.config.read().await.clone();
+    let Some(hierarchy) = config.gpu_hierarchy else { return Ok(()) };
+    if state.client.read().await.version().await.is_err() {
+        return Ok(());
+    }
+    let observed = tauri::async_runtime::spawn_blocking(crate::ollama_gpus::list_ollama_gpus).await.map_err(|error| error.to_string())?;
+    if verify_discovery(&discovery_expected(&hierarchy, &resolved), &observed).is_empty() {
+        return Ok(());
+    }
+    push_notice(app, state, "Ollama arrancó sin la jerarquía de Corral. Reiniciar Ollama con la jerarquía desde Ajustes → GPUs para Ollama.".into());
+    if hierarchy.enforce_on_start {
+        apply_gpu_hierarchy_action(app, state, hierarchy).await?;
+    }
+    Ok(())
 }
 
 async fn claude_mem_status_action(state: &AppState) -> Result<Option<crate::claude_mem::ClaudeMemStatus>, String> {
@@ -248,11 +412,59 @@ pub async fn claude_mem_status(app: AppHandle, state: State<'_, AppState>) -> Re
 mod tests {
     use super::*;
     use crate::control::Launcher;
+    use crate::gpu::inventory::{GpuEntry, GpuKind, MatchStatus};
     use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
 
     struct FailedLauncher;
     impl Launcher for FailedLauncher {
         fn launch(&self, _: &Path, _: &[(String, Option<String>)]) -> Result<(), String> { Err("falló el lanzamiento".into()) }
+    }
+
+    struct CaptureLauncher {
+        env: Arc<Mutex<Vec<(String, Option<String>)>>>,
+    }
+    impl Launcher for CaptureLauncher {
+        fn launch(&self, _: &Path, env: &[(String, Option<String>)]) -> Result<(), String> {
+            *self.env.lock().unwrap() = env.to_vec();
+            Ok(())
+        }
+    }
+
+    fn sample_resolved(hip: u32) -> Vec<ResolvedGpu> {
+        vec![ResolvedGpu {
+            entry: GpuEntry {
+                hwid: "1002:747e:2427148c".into(),
+                pci: Some("0000:03:00.0".into()),
+                name: "AMD Radeon RX 7800 XT".into(),
+                kind: GpuKind::Discrete,
+                enabled: true,
+            },
+            status: MatchStatus::Matched,
+            hip_index: Some(hip),
+            vulkan_index: Some(1),
+            rocm_usable: true,
+            real_memory_mb: Some(16368),
+        }]
+    }
+
+    #[test]
+    fn first_only_discovery_skips_absent_and_disabled_entries() {
+        let mut resolved = sample_resolved(0);
+        let mut absent = resolved[0].clone();
+        absent.status = MatchStatus::Absent;
+        let mut disabled = resolved[0].clone();
+        disabled.entry.enabled = false;
+        let mut later = resolved[0].clone();
+        later.entry.name = "Segunda GPU".into();
+        resolved.insert(0, absent);
+        resolved.insert(1, disabled);
+        resolved.push(later);
+        let hierarchy = GpuHierarchy { mode: HierarchyMode::FirstOnly, ..GpuHierarchy::default() };
+        let expected = discovery_expected(&hierarchy, &resolved);
+        assert_eq!(expected.len(), 1);
+        assert_eq!(expected[0].entry.name, "AMD Radeon RX 7800 XT");
+        assert_eq!(discovery_expected(&GpuHierarchy::default(), &resolved).len(), 2);
     }
 
     #[tokio::test]
@@ -262,7 +474,115 @@ mod tests {
         state.launcher = Box::new(FailedLauncher);
         *state.paused_by.lock().unwrap() = Some(PausedBy::User);
         let _lifecycle = state.lifecycle.lock().await;
-        assert_eq!(resume_action(&state).await.unwrap_err(), "falló el lanzamiento");
+        assert_eq!(resume_action(None, &state).await.unwrap_err(), "falló el lanzamiento");
         assert_eq!(*state.paused_by.lock().unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn apply_hierarchy_persists_only_non_index_vars_in_order() {
+        let dir = std::env::temp_dir().join(format!("corral-hier-apply-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let state = AppState::new(path.clone(), Config::default());
+        let steps = Mutex::new(Vec::new());
+        let hierarchy = GpuHierarchy {
+            devices: sample_resolved(0).into_iter().map(|gpu| gpu.entry).collect(),
+            ..GpuHierarchy::default()
+        };
+        let resolved = sample_resolved(0);
+        apply_gpu_hierarchy_with(&state, hierarchy, &resolved, |vars| {
+            assert!(!vars.iter().any(|(key, _)| key == "HIP_VISIBLE_DEVICES" || key == "GGML_VK_VISIBLE_DEVICES"));
+            assert!(vars.iter().any(|(key, value)| key == "OLLAMA_IGPU_ENABLE" && value.as_deref() == Some("0")));
+            steps.lock().unwrap().push("persist");
+            std::future::ready(Ok(()))
+        }, || async {
+            assert_eq!(*steps.lock().unwrap(), vec!["persist"]);
+            steps.lock().unwrap().push("restart");
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(*steps.lock().unwrap(), vec!["persist", "restart"]);
+        assert!(state.config.read().await.gpu_hierarchy.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn resume_uses_fallback_when_hierarchy_env_fails() {
+        let dir = std::env::temp_dir().join(format!("corral-hier-resume-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let hierarchy = GpuHierarchy {
+            devices: vec![GpuEntry {
+                hwid: "1002:747e:2427148c".into(),
+                pci: Some("0000:03:00.0".into()),
+                name: "RX".into(),
+                kind: GpuKind::Discrete,
+                enabled: false,
+            }],
+            ..GpuHierarchy::default()
+        };
+        let mut state = AppState::new(
+            dir.join("config.toml"),
+            Config { gpu_hierarchy: Some(hierarchy), ollama_url: "http://127.0.0.1:1".into(), ..Config::default() },
+        );
+        state.launcher = Box::new(CaptureLauncher { env: captured.clone() });
+        // Sin inventario real: launch_env_for_hierarchy con Err de sonda.
+        let (env, notice) = launch_env_for_hierarchy(
+            state.config.read().await.gpu_hierarchy.as_ref().unwrap(),
+            Err("sonda rota".into()),
+        );
+        assert!(notice.unwrap().contains("Sonda"));
+        assert_eq!(env.iter().find(|(k, _)| k == "OLLAMA_IGPU_ENABLE").unwrap().1.as_deref(), Some("0"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn launch_env_recalculates_hip_index_from_fresh_inventory() {
+        let hierarchy = GpuHierarchy {
+            new_discrete: crate::gpu::inventory::NewGpuPolicy::Disabled,
+            devices: sample_resolved(0).into_iter().map(|gpu| gpu.entry).collect(),
+            ..GpuHierarchy::default()
+        };
+        let inventory = vec![crate::gpu::inventory::GpuIdentity {
+            key: crate::gpu::inventory::GpuKey {
+                hwid: "1002:747e:2427148c".into(),
+                pci: Some("0000:04:00.0".into()),
+            },
+            name: "AMD Radeon RX 7800 XT".into(),
+            kind: GpuKind::Discrete,
+            luid: 1,
+            hip_index: Some(3),
+            vulkan_index: Some(1),
+            real_memory_mb: Some(16368),
+            rocm_usable: true,
+        }];
+        // Solo una GPU ROCm presente y marcada → sin HIP_VISIBLE_DEVICES.
+        let (env, notice) = launch_env_for_hierarchy(&hierarchy, Ok(inventory.clone()));
+        assert!(notice.is_none());
+        assert_eq!(env.iter().find(|(k, _)| k == "HIP_VISIBLE_DEVICES").unwrap().1, None);
+
+        let mut hierarchy = hierarchy;
+        hierarchy.devices[0].enabled = true;
+        // Con una segunda ROCm sintética, el índice se toma del inventario fresco.
+        let mut second = inventory[0].clone();
+        second.key.hwid = "1002:7551:04ee1002".into();
+        second.key.pci = Some("0000:03:00.0".into());
+        second.hip_index = Some(0);
+        second.name = "R9700".into();
+        let inventory = vec![second, inventory[0].clone()];
+        hierarchy.devices = vec![
+            GpuEntry {
+                hwid: "1002:747e:2427148c".into(),
+                pci: Some("0000:03:00.0".into()),
+                name: "RX".into(),
+                kind: GpuKind::Discrete,
+                enabled: true,
+            },
+        ];
+        let (env, _) = launch_env_for_hierarchy(&hierarchy, Ok(inventory));
+        assert_eq!(env.iter().find(|(k, _)| k == "HIP_VISIBLE_DEVICES").unwrap().1.as_deref(), Some("3"));
     }
 }

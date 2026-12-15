@@ -1,4 +1,4 @@
-use corral_lib::ollama_gpus::parse_ollama_gpus;
+use corral_lib::ollama_gpus::{parse_ollama_gpus, parse_ollama_gpus_after};
 
 #[test]
 fn descubre_gpu_util_y_integrada_descartada_en_ultimo_bloque() {
@@ -78,4 +78,43 @@ fn bloque_reciente_incompleto_no_reutiliza_gpu_de_un_arranque_anterior() {
     );
 
     assert!(parse_ollama_gpus(log).is_empty());
+}
+
+#[test]
+fn nuevo_server_config_descarta_descubrimiento_del_arranque_anterior() {
+    let log = concat!(
+        "time=2026-10-07T09:00:00Z msg=\"inference compute\" id=old library=ROCm description=vieja\n",
+        "time=2026-10-07T09:00:01Z msg=\"server config\"\n",
+    );
+
+    assert!(parse_ollama_gpus(log).is_empty());
+    assert!(parse_ollama_gpus_after(log, 0).is_empty());
+}
+
+#[test]
+fn descubrimiento_posterior_al_lanzamiento_no_mezcla_dos_reinicios_cercanos() {
+    let log = concat!(
+        "time=2026-10-07T09:00:00Z msg=\"inference compute\" id=old library=ROCm description=vieja\n",
+        "time=2026-10-07T09:00:01Z msg=\"server config\"\n",
+        "time=2026-10-07T09:00:07Z msg=\"inference compute\" id=new library=ROCm description=nueva\n",
+    );
+    let launch_ms = chrono::DateTime::parse_from_rfc3339("2026-10-07T09:00:01Z").unwrap().timestamp_millis();
+
+    let gpus = parse_ollama_gpus_after(log, launch_ms);
+
+    assert_eq!(gpus.len(), 1);
+    assert_eq!(gpus[0].id, "new");
+    assert!(parse_ollama_gpus_after(log, launch_ms + 7_000).is_empty());
+}
+
+#[test]
+fn descarte_rocm_sin_library_expone_gfx_y_mapa_supported() {
+    let log = "time=2026-10-07T09:00:00Z msg=\"dropping ROCm device\" compute=gfx1036 supported=\"map[gfx1101:{} gfx1201:{}]\"\n";
+
+    let gpus = parse_ollama_gpus(log);
+
+    assert_eq!(gpus.len(), 1);
+    assert_eq!(gpus[0].library, "ROCm");
+    assert_eq!(gpus[0].description, "gfx1036");
+    assert!(gpus[0].dropped);
 }

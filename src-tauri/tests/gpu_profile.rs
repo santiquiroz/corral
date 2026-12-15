@@ -28,7 +28,7 @@ fn perfiles_retornan_todas_las_variables_y_limpian_selecciones_anteriores() {
 }
 
 fn gpu(library: &str, filter_id: &str) -> OllamaGpu {
-    OllamaGpu { id: "0".into(), filter_id: filter_id.into(), library: library.into(), description: "GPU".into(), kind: "discrete".into(), total_mb: Some(16384), dropped: false }
+    OllamaGpu { id: "0".into(), filter_id: filter_id.into(), library: library.into(), description: "GPU".into(), kind: "discrete".into(), total_mb: Some(16384), dropped: false, pci_id: None }
 }
 
 #[test]

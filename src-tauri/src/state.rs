@@ -23,6 +23,7 @@ pub struct AppState {
     pub latest: Mutex<Option<Snapshot>>,
     pub blob_cache: tokio::sync::Mutex<BlobCache>,
     pub wake: tokio::sync::Notify,
+    pub last_launch_env: Mutex<Vec<(String, Option<String>)>>,
 }
 
 impl AppState {
@@ -42,6 +43,7 @@ impl AppState {
             latest: Mutex::new(None),
             blob_cache: tokio::sync::Mutex::new(BlobCache::default()),
             wake: tokio::sync::Notify::new(),
+            last_launch_env: Mutex::new(Vec::new()),
         }
     }
 

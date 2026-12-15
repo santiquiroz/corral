@@ -37,9 +37,10 @@ impl GpuEntry {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NewGpuPolicy {
+    #[default]
     Enabled,
     Disabled,
 }
@@ -95,7 +96,7 @@ pub struct GpuIdentity {
     pub rocm_usable: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MatchStatus {
     Matched,
@@ -105,7 +106,7 @@ pub enum MatchStatus {
     Ambiguous,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedGpu {
     pub entry: GpuEntry,
     pub status: MatchStatus,
@@ -214,7 +215,10 @@ pub fn merge_inventory(
                 .as_ref()
                 .and_then(|pci| hip.iter().find(|device| normalize_pci(&device.pci_id).as_ref() == Some(pci)));
             let rocm_usable = hip_device.is_some_and(|device| {
-                rocm_supported.is_empty() || rocm_supported.contains(gfx_target(&device.gcn_arch))
+                if rocm_supported.is_empty() {
+                    return !raw.uma;
+                }
+                rocm_supported.contains(gfx_target(&device.gcn_arch))
             });
             GpuIdentity {
                 key: GpuKey { hwid: hwid(raw.vendor_id, raw.device_id, raw.subsys_id), pci },
@@ -542,9 +546,10 @@ mod tests {
     }
 
     #[test]
-    fn merge_without_rocm_map_trusts_every_hip_device() {
+    fn merge_without_rocm_map_trusts_only_discrete_hip_devices() {
         let merged = merge_inventory(&dxgi_today(), &hip_today(), &vulkan_today(), &HashSet::new());
-        assert!(merged.iter().all(|g| g.rocm_usable));
+        assert!(find(&merged, RX_HWID).rocm_usable);
+        assert!(!find(&merged, IGPU_HWID).rocm_usable);
     }
 
     #[test]

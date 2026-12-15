@@ -24,7 +24,23 @@ export interface Hook { name: string; url: string; body: string; enabled: boolea
 export type GpuProfile = { kind: "auto" } | { kind: "spread" } | { kind: "single"; library: string; filter_id: string };
 export interface OllamaGpu {
   id: string; filter_id: string; library: string; description: string; kind: string; total_mb: number | null; dropped: boolean;
+  pci_id?: string | null;
 }
+export type HierarchyMode = "allowed" | "first_only" | "spread";
+export type NewGpuPolicy = "enabled" | "disabled";
+export type GpuKind = "discrete" | "integrated";
+export type MatchStatus = "matched" | "moved" | "absent" | "new" | "ambiguous";
+export interface GpuEntry {
+  hwid: string; pci: string | null; name: string; kind: GpuKind; enabled: boolean;
+}
+export interface GpuHierarchy {
+  mode: HierarchyMode; new_discrete: NewGpuPolicy; enforce_on_start: boolean; devices: GpuEntry[];
+}
+export interface ResolvedGpu {
+  entry: GpuEntry; status: MatchStatus; hip_index: number | null; vulkan_index: number | null;
+  rocm_usable: boolean; real_memory_mb: number | null;
+}
+export interface Mismatch { gpu: string; expected: string; observed: string }
 export interface Check { id: string; level: "ok" | "warn" | "fail"; message: string }
 export interface ClaudeMemStatus {
   provider: string; base_url: string; model: string; queue_depth: number | null; checks: Check[];
@@ -32,5 +48,5 @@ export interface ClaudeMemStatus {
 export interface Config {
   ollama_url: string; ollama_install_dir: string; poll_panel_secs: number; poll_tray_secs: number;
   spill_floor_mb: number; resume_timeout_secs: number; load_keep_alive: string; hooks: Hook[];
-  gpu_profile: GpuProfile; igpu_enabled: boolean;
+  gpu_profile?: GpuProfile; igpu_enabled?: boolean; gpu_hierarchy: GpuHierarchy | null;
 }
