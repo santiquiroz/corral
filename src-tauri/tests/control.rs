@@ -112,7 +112,7 @@ async fn resume_launches_waits_and_runs_hooks() {
         }))
         .with_state(seen.clone());
     let hook_base = common::spawn(hook_router).await;
-    let hooks = vec![Hook { name: "claude-mem".into(), url: format!("{hook_base}/api/processing"), body: r#"{"isProcessing":false}"#.into(), enabled: true }];
+    let hooks = vec![Hook { name: "claude-mem".into(), url: format!("{hook_base}/api/processing"), body: r#"{"isProcessing":false}"#.into(), enabled: true, event: None }];
 
     let report = resume(&OllamaClient::new(&base), &FlagLauncher(up), Path::new(DIR), &hooks, &reqwest::Client::new(), &[], Duration::from_secs(5)).await.unwrap();
 
@@ -145,8 +145,8 @@ async fn resume_times_out_when_ollama_never_answers() {
 #[tokio::test]
 async fn hooks_skip_disabled_and_report_unreachable() {
     let hooks = vec![
-        Hook { name: "apagado".into(), url: "http://127.0.0.1:1/x".into(), body: "{}".into(), enabled: false },
-        Hook { name: "caido".into(), url: format!("{}/x", common::closed_port_url()), body: "{}".into(), enabled: true },
+        Hook { name: "apagado".into(), url: "http://127.0.0.1:1/x".into(), body: "{}".into(), enabled: false, event: None },
+        Hook { name: "caido".into(), url: format!("{}/x", common::closed_port_url()), body: "{}".into(), enabled: true, event: None },
     ];
     let results = run_hooks(&reqwest::Client::new(), &hooks).await;
     assert_eq!(results.len(), 1);
@@ -166,7 +166,7 @@ async fn hooks_report_redirects_without_calling_the_target() {
         }));
     let base = common::spawn(router).await;
     let state = corral_lib::state::AppState::new(PathBuf::new(), corral_lib::config::Config::default());
-    let hook = Hook { name: "redirect".into(), url: format!("{base}/hook"), body: "{}".into(), enabled: true };
+    let hook = Hook { name: "redirect".into(), url: format!("{base}/hook"), body: "{}".into(), enabled: true, event: None };
     let results = run_hooks(&state.http, &[hook]).await;
     assert_eq!(results.len(), 1);
     assert!(!results[0].ok);

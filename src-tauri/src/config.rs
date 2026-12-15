@@ -55,6 +55,8 @@ pub struct Hook {
     pub url: String,
     pub body: String,
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -148,6 +150,7 @@ pub fn claude_mem_hook() -> Hook {
         url: "http://127.0.0.1:37777/api/processing".into(),
         body: r#"{"isProcessing":false}"#.into(),
         enabled: true,
+        event: None,
     }
 }
 

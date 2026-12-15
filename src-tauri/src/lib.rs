@@ -1,12 +1,14 @@
 pub mod activity;
 pub mod collector;
 pub mod claude_mem;
+pub mod claude_mem_guard;
 pub mod commands;
 pub mod config;
 pub mod control;
 pub mod gpu;
 pub mod hierarchy_env;
 pub mod hooks;
+pub mod journal;
 pub mod ollama;
 pub mod ollama_gpus;
 pub mod user_env;
@@ -18,6 +20,19 @@ pub mod tray;
 
 fn should_keep_running(exit_code: Option<i32>) -> bool {
     exit_code.is_none()
+}
+
+fn reconcile_claude_mem_guard(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        use tauri::Manager;
+        let state = app.state::<state::AppState>();
+        let client = claude_mem_guard::SettingsClient::new(state.http.clone(), claude_mem::WORKER_BASE);
+        match claude_mem_guard::reconcile_open_groups(&client, &journal::default_path()).await {
+            Ok(Some(prev)) => commands::push_notice(&app, &state, format!("Respaldo de claude-mem restaurado a '{prev}' tras un cierre anterior sin cerrar")),
+            Ok(None) => {}
+            Err(error) => commands::push_notice(&app, &state, format!("No se pudo reconciliar el respaldo de claude-mem al iniciar: {error}")),
+        }
+    });
 }
 
 pub fn run() {
@@ -62,6 +77,7 @@ pub fn run() {
             }
             poller::spawn(app.handle().clone());
             commands::initialize_gpu_hierarchy(app.handle().clone());
+            reconcile_claude_mem_guard(app.handle().clone());
             Ok(())
         })
         .build(tauri::generate_context!())

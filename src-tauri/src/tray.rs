@@ -1,5 +1,6 @@
 use crate::snapshot::{OllamaState, Snapshot, TrayStatus};
 use crate::state::AppState;
+use std::time::Duration;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -147,7 +148,7 @@ fn handle_menu(app: &AppHandle, id: &str) {
     }
     match id {
         "open" => show_panel(app),
-        "quit" => app.exit(0),
+        "quit" => quit(app),
         "toggle" => {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
@@ -158,6 +159,20 @@ fn handle_menu(app: &AppHandle, id: &str) {
         }
         _ => {}
     }
+}
+
+fn quit(app: &AppHandle) {
+    restore_guard_on_quit(app);
+    app.exit(0);
+}
+
+fn restore_guard_on_quit(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let client = crate::claude_mem_guard::SettingsClient::new(state.http.clone(), crate::claude_mem::WORKER_BASE);
+    let path = crate::journal::default_path();
+    let _ = tauri::async_runtime::block_on(async {
+        let _ = tokio::time::timeout(Duration::from_secs(3), crate::claude_mem_guard::reconcile_open_groups(&client, &path)).await;
+    });
 }
 
 fn unload_from_tray(app: &AppHandle, name: String) {
